@@ -1,0 +1,68 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/catalog"
+	"github.com/FasdAR/netcrazeTropa/internal/cli"
+	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, keenetic.Open)
+	err = errors.Join(err, keenetic.Close())
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, out, errOut io.Writer, open app.OpenRouter) error {
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		return fmt.Errorf("locate user config: %w", err)
+	}
+	a := &app.App{
+		State: settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
+		Open:  open, Progress: errOut, Catalog: userCatalog{},
+	}
+	cmd := cli.NewRoot(a, out, errOut)
+	cmd.SetArgs(args)
+	return cmd.ExecuteContext(ctx)
+}
+
+// Read-only and deletion commands do not even need a valid user cache directory.
+type userCatalog struct{}
+
+func (userCatalog) open() (app.Catalog, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return nil, fmt.Errorf("locate user cache: %w", err)
+	}
+	return catalog.Open(filepath.Join(dir, "tropa", "snapshots"))
+}
+func (u userCatalog) Sync(ctx context.Context) error {
+	c, err := u.open()
+	if err != nil {
+		return err
+	}
+	return c.Sync(ctx)
+}
+func (u userCatalog) Lookup(service string, kind app.Kind) ([]string, error) {
+	c, err := u.open()
+	if err != nil {
+		return nil, err
+	}
+	return c.Lookup(service, kind)
+}

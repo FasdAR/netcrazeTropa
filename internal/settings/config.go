@@ -39,7 +39,7 @@ func readYAML(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	d := yaml.NewDecoder(f)
 	d.KnownFields(true)
 	if err := d.Decode(value); err != nil {

@@ -46,7 +46,7 @@ func (s StateFile) Save(selected Selection) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	writeErr := json.NewEncoder(f).Encode(selected)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		return err

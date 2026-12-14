@@ -17,8 +17,7 @@ func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		printInfo(out, info)
-		return nil
+		return printInfo(out, info)
 	}})
 	root.AddCommand(
 		&cobra.Command{Use: "updateRepo", Short: "Refresh the local service catalog", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateRepo(cmd.Context()) }},
@@ -52,17 +51,21 @@ func newInit(a *app.App, out io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		printInfo(out, info)
-		return nil
+		return printInfo(out, info)
 	}}
 	cmd.Flags().StringVar(&router, "router", "", "Router name from config (required)")
 	cobra.CheckErr(cmd.MarkFlagRequired("router"))
 	return cmd
 }
 
-func printInfo(out io.Writer, info app.RouterInfo) {
-	fmt.Fprintf(out, "Router: %s\nNDMS: %s\n", info.Name, info.NDMS)
-	for _, id := range info.InterfaceIDs {
-		fmt.Fprintln(out, id)
+func printInfo(out io.Writer, info app.RouterInfo) error {
+	if _, err := fmt.Fprintf(out, "Router: %s\nNDMS: %s\n", info.Name, info.NDMS); err != nil {
+		return err
 	}
+	for _, id := range info.InterfaceIDs {
+		if _, err := fmt.Fprintln(out, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

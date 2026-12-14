@@ -58,7 +58,7 @@ func Open(cfg settings.Router) (app.Router, error) {
 	httpClient, err := gokeenrestapi.Common.GetApiClient()
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return nil, safeError(nil, "initialize REST session", err)
+		return nil, safeError(context.Background(), "initialize REST session", err)
 	}
 	httpClient.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	httpClient.SetLogger(silentLogger{})
@@ -82,7 +82,7 @@ func Close() error {
 }
 
 func safeError(ctx context.Context, stage string, err error) error {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return fmt.Errorf("%s: %w", stage, ctx.Err())
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

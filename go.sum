@@ -1,3 +1,5 @@
+github.com/FasdAR/cedra v0.0.1 h1:GPI53byBoz3OcSPuEQ09du+KwD8lqVmYg9zsP0xk3kw=
+github.com/FasdAR/cedra v0.0.1/go.mod h1:wulSy5KSYY04wkCeM6Qf0JLaznrFRjTf3J714FuqPBU=
 github.com/Masterminds/semver/v3 v3.4.0 h1:Zog+i5UMtVoCU8oKka5P7i9q9HgrJeGzI9SA1Xbatp0=
 github.com/Masterminds/semver/v3 v3.4.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
 github.com/briandowns/spinner v1.23.2 h1:Zc6ecUnI+YzLmJniCfDNaMbW0Wid1d5+qcTq4L2FW8w=

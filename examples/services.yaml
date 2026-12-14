@@ -1,0 +1,4 @@
+services:
+  discord: [domain, cidr]
+  youtube: [domain, cidr]
+  spotify: [domain]

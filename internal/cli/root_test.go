@@ -69,7 +69,9 @@ func TestDeleteFlags(t *testing.T) {
 
 func TestInfoPrintsRouterAndInterfaces(t *testing.T) {
 	var out bytes.Buffer
-	printInfo(&out, app.RouterInfo{Name: "Keenetic", NDMS: "5.1", InterfaceIDs: []string{"Wireguard1"}})
+	if err := printInfo(&out, app.RouterInfo{Name: "Keenetic", NDMS: "5.1", InterfaceIDs: []string{"Wireguard1"}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, s := range []string{"Keenetic", "5.1", "Wireguard1"} {
 		if !strings.Contains(out.String(), s) {
 			t.Fatalf("missing %s: %s", s, &out)

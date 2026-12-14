@@ -1,0 +1,9 @@
+routers:
+  - name: home
+    update: true
+    url: https://router.example.invalid
+    login: YOUR_ROUTER_LOGIN
+    password: YOUR_ROUTER_PASSWORD
+    vpn:
+      interfaceId: Wireguard1
+      services-path: ./services.yaml

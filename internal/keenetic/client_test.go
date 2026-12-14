@@ -53,15 +53,15 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/rci/show/version":
-		fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
+		_, _ = fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
 	case "/rci/show/interface":
-		fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
+		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
 	case "/rci/object-group/fqdn":
-		fmt.Fprint(w, `{"manual":{},"shared":{},"other":{},"unbound":{}}`)
+		_, _ = fmt.Fprint(w, `{"manual":{},"shared":{},"other":{},"unbound":{}}`)
 	case "/rci/dns-proxy/route":
-		fmt.Fprint(w, `[{"group":"manual","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard2"},{"group":"other","interface":"Wireguard2"}]`)
+		_, _ = fmt.Fprint(w, `[{"group":"manual","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard2"},{"group":"other","interface":"Wireguard2"}]`)
 	case "/rci/ip/route":
-		fmt.Fprint(w, `[{"host":"192.0.2.1","interface":"Wireguard1"},{"network":"198.51.100.0","mask":"255.255.255.0","interface":"Wireguard1","auto":true},{"host":"203.0.113.1","interface":"Wireguard2"},{"host":"198.51.100.7","interface":"Wireguard1","dynamic":true}]`)
+		_, _ = fmt.Fprint(w, `[{"host":"192.0.2.1","interface":"Wireguard1"},{"network":"198.51.100.0","mask":"255.255.255.0","interface":"Wireguard1","auto":true},{"host":"203.0.113.1","interface":"Wireguard2"},{"host":"198.51.100.7","interface":"Wireguard1","dynamic":true}]`)
 	case "/rci/":
 		var req []struct{ Parse string }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -77,7 +77,7 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			results = append(results, result)
 		}
-		fmt.Fprint(w, "["+strings.Join(results, ",")+"]")
+		_, _ = fmt.Fprint(w, "["+strings.Join(results, ",")+"]")
 	default:
 		w.WriteHeader(404)
 	}

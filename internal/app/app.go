@@ -24,7 +24,7 @@ type App struct {
 
 func (a *App) progress(format string, args ...any) {
 	if a.Progress != nil {
-		fmt.Fprintf(a.Progress, format+"\n", args...)
+		_, _ = fmt.Fprintf(a.Progress, format+"\n", args...)
 	}
 }
 
