@@ -62,6 +62,9 @@ func Open(cfg settings.Router) (app.Router, error) {
 	}
 	httpClient.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	httpClient.SetLogger(silentLogger{})
+	// A dropped reply does not tell us whether the router applied a write.
+	// The library's explicit retry after an authentication rejection still works.
+	httpClient.SetRetryCount(0)
 	httpClient.SetResponseBodyLimit(8 << 20)
 	connection.cfg = &cfg
 	connection.tempDir = dir

@@ -2,6 +2,7 @@ package keenetic
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +136,10 @@ func TestRouterChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpClient.GetClient().Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if mode == "transport-error" && request.Method == http.MethodPost && request.URL.Path == "/rci/" {
+			fixture.requests = append(fixture.requests, "mutation attempted")
+			return nil, errors.New("response lost after attempted mutation")
+		}
 		w := httptest.NewRecorder()
 		fixture.ServeHTTP(w, request)
 		response := w.Result()
@@ -165,9 +170,9 @@ func TestRouterChild(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	switch mode {
-	case "dns", "command-error":
+	case "dns", "command-error", "transport-error":
 		err = r.DeleteDNS(t.Context(), "Wireguard1", []string{"manual", "shared", "other"})
-		if mode == "command-error" {
+		if mode != "dns" {
 			if err == nil {
 				t.Fatal("RCI status error ignored")
 			}
@@ -210,6 +215,13 @@ func TestStaticRoutesOnlySelectedInterface(t *testing.T) {
 		t.Fatalf("commands %v", f.Requests)
 	}
 }
+func TestMutationIsNotRetriedAfterTransportError(t *testing.T) {
+	f := runRouterCase(t, "transport-error")
+	if !slices.Equal(f.Requests, []string{"mutation attempted"}) {
+		t.Fatalf("mutation attempts: %v", f.Requests)
+	}
+}
+
 func TestCommandErrorStopsMutation(t *testing.T) {
 	f := runRouterCase(t, "command-error")
 	want := []string{"no dns-proxy route object-group manual Wireguard1", "no dns-proxy route object-group shared Wireguard1"}
