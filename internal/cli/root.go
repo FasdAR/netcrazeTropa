@@ -1,0 +1,46 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/spf13/cobra"
+)
+
+func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
+	root := &cobra.Command{Use: "tropa", Short: "Manage VPN service routing on Netcraze/Keenetic", SilenceUsage: true, SilenceErrors: true, CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true}}
+	root.SetOut(out)
+	root.SetErr(errOut)
+	root.AddCommand(newInit(a, out), &cobra.Command{Use: "info", Short: "Show active router and interfaces", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		info, err := a.Info(cmd.Context())
+		if err != nil {
+			return err
+		}
+		printInfo(out, info)
+		return nil
+	}})
+	return root
+}
+
+func newInit(a *app.App, out io.Writer) *cobra.Command {
+	var router string
+	cmd := &cobra.Command{Use: "init <config.yaml>", Short: "Select and verify a router", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		info, err := a.Init(cmd.Context(), args[0], router)
+		if err != nil {
+			return err
+		}
+		printInfo(out, info)
+		return nil
+	}}
+	cmd.Flags().StringVar(&router, "router", "", "Router name from config (required)")
+	cobra.CheckErr(cmd.MarkFlagRequired("router"))
+	return cmd
+}
+
+func printInfo(out io.Writer, info app.RouterInfo) {
+	fmt.Fprintf(out, "Router: %s\nNDMS: %s\n", info.Name, info.NDMS)
+	for _, id := range info.InterfaceIDs {
+		fmt.Fprintln(out, id)
+	}
+}
