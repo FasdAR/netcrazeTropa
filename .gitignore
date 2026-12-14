@@ -1,7 +1,9 @@
 /tropa
+/bin/
 /config.yaml
 /services.yaml
 /.agents/
 /.pi/
 /.codegraph/
 /.superpowers/
+/docs

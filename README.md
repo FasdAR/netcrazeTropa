@@ -7,19 +7,21 @@ CLI для обновления доменных групп и статичес�
 Требуется Go 1.26 или новее.
 
 ```sh
-go build -o tropa .
+make build
 cp examples/config.yaml config.yaml
 cp examples/services.yaml services.yaml
 chmod 600 config.yaml
 ```
 
+`make build` создаёт `./bin/tropa`. Без Make: `go build -o ./bin/tropa .`.
+
 Заполните `url`, `login`, `password` и `vpn.interfaceId` в `config.yaml`. `vpn.services-path` отсчитывается от каталога `config.yaml`. Не публикуйте файл с паролем. Предпочтителен HTTPS с доверенным сертификатом; проверка TLS не отключается. Используйте HTTP только в доверенной локальной сети.
 
 ```sh
-./tropa init ./config.yaml --router home
-./tropa info
-./tropa updateRepo
-./tropa updateService
+./bin/tropa init ./config.yaml --router home
+./bin/tropa info
+./bin/tropa updateRepo
+./bin/tropa updateService
 ```
 
 - `init` проверяет доступ к указанному роутеру и сохраняет абсолютный путь к конфигу и имя активного роутера. Остальные команды не принимают `--router`. Повторный `init` переключает роутер только после успешного подключения; предыдущий выбор сохраняется при сбое.
@@ -30,9 +32,9 @@ chmod 600 config.yaml
 ## Удаление данных
 
 ```sh
-./tropa deleteInterfaceData --domains
+./bin/tropa deleteInterfaceData --domains
 # Или отдельно:
-./tropa deleteInterfaceData --cidr
+./bin/tropa deleteInterfaceData --cidr
 ```
 
 Разрешён ровно один флаг. `--domains` удаляет все DNS-группы активного `vpn.interfaceId`, а если объект используется другим интерфейсом — только выбранную привязку. `--cidr` удаляет все статические маршруты этого интерфейса, даже добавленные вручную. Другие интерфейсы не трогаются. Команда не читает каталог и не загружает новые записи. `update: false` не блокирует явное удаление.
