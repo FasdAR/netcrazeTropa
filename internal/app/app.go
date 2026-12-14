@@ -19,6 +19,7 @@ type App struct {
 	State    State
 	Open     OpenRouter
 	Progress io.Writer
+	Catalog  Catalog
 }
 
 func (a *App) progress(format string, args ...any) {

@@ -20,7 +20,29 @@ func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
 		printInfo(out, info)
 		return nil
 	}})
+	root.AddCommand(
+		&cobra.Command{Use: "updateRepo", Short: "Refresh the local service catalog", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateRepo(cmd.Context()) }},
+		&cobra.Command{Use: "updateService", Short: "Replace the active VPN interface's service data", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateService(cmd.Context()) }},
+		newDelete(a),
+	)
 	return root
+}
+
+func newDelete(a *app.App) *cobra.Command {
+	var domains, cidr bool
+	cmd := &cobra.Command{Use: "deleteInterfaceData", Short: "Delete a type of data from the active VPN interface", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if domains == cidr {
+			return fmt.Errorf("specify exactly one of --domains or --cidr")
+		}
+		kind := app.Domain
+		if cidr {
+			kind = app.CIDR
+		}
+		return a.DeleteInterfaceData(cmd.Context(), kind)
+	}}
+	cmd.Flags().BoolVar(&domains, "domains", false, "Delete DNS groups bound to the interface")
+	cmd.Flags().BoolVar(&cidr, "cidr", false, "Delete static routes on the interface")
+	return cmd
 }
 
 func newInit(a *app.App, out io.Writer) *cobra.Command {

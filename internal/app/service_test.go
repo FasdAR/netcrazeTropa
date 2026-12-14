@@ -1,0 +1,229 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
+)
+
+type serviceCatalog struct {
+	records        map[Kind][]string
+	err            error
+	syncs, lookups int
+}
+
+func (c *serviceCatalog) Sync(context.Context) error { c.syncs++; return c.err }
+func (c *serviceCatalog) Lookup(_ string, kind Kind) ([]string, error) {
+	c.lookups++
+	return c.records[kind], c.err
+}
+
+type serviceRouter struct {
+	infoRouter
+	bindings          []DNSBinding
+	routes            []netip.Prefix
+	calls, deletedDNS []string
+	addedDNS          []DomainGroup
+	batchSizes        []int
+	failDelete        bool
+}
+
+func (r *serviceRouter) DNSBindings(context.Context) ([]DNSBinding, error) { return r.bindings, nil }
+func (r *serviceRouter) StaticRoutes(_ context.Context, iface string) ([]netip.Prefix, error) {
+	if iface != "Wireguard1" {
+		return nil, fmt.Errorf("unexpected interface %s", iface)
+	}
+	return r.routes, nil
+}
+func (r *serviceRouter) DeleteDNS(_ context.Context, iface string, names []string) error {
+	r.deletedDNS = names
+	r.calls = append(r.calls, "delete DNS "+iface)
+	if r.failDelete {
+		return errors.New("failed")
+	}
+	return nil
+}
+func (r *serviceRouter) AddDNS(_ context.Context, iface string, groups []DomainGroup) error {
+	r.addedDNS = groups
+	r.calls = append(r.calls, "add DNS "+iface)
+	return nil
+}
+func (r *serviceRouter) DeleteRoutes(_ context.Context, iface string, routes []netip.Prefix) error {
+	r.calls = append(r.calls, "delete routes "+iface)
+	if len(routes) != 1 || routes[0].String() != "192.0.2.0/24" {
+		return fmt.Errorf("unexpected routes %v", routes)
+	}
+	if r.failDelete {
+		return errors.New("failed")
+	}
+	return nil
+}
+func (r *serviceRouter) AddRoutes(_ context.Context, iface string, routes []netip.Prefix) error {
+	r.calls = append(r.calls, "add routes "+iface)
+	r.batchSizes = append(r.batchSizes, len(routes))
+	return nil
+}
+func (r *serviceRouter) Save(context.Context) error { r.calls = append(r.calls, "save"); return nil }
+
+func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCatalog, *int) {
+	t.Helper()
+	a, path, _ := setup(t)
+	if kinds != "" {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "services.yaml"), []byte("services: {youtube: ["+kinds+"]}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.State.Save(settings.Selection{ConfigPath: path, RouterName: "home"}); err != nil {
+		t.Fatal(err)
+	}
+	c := &serviceCatalog{records: map[Kind][]string{Domain: {"example.com"}, CIDR: {"198.51.100.0/24"}}}
+	r := &serviceRouter{infoRouter: infoRouter{info: RouterInfo{Name: "Keenetic", NDMS: "5.1", InterfaceIDs: []string{"Wireguard1"}}}, bindings: []DNSBinding{{"manual", "Wireguard1"}, {"foreign", "Wireguard2"}, {"unbound", ""}}, routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
+	opens := 0
+	a.Open = func(cfg settings.Router) (Router, error) {
+		opens++
+		if cfg.Name != "home" {
+			t.Fatalf("unexpected router %s", cfg.Name)
+		}
+		return r, nil
+	}
+	a.Catalog = c
+	return a, r, c, &opens
+}
+
+func TestUpdateServiceOrderAndScope(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain, cidr")
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"delete DNS Wireguard1", "add DNS Wireguard1", "delete routes Wireguard1", "add routes Wireguard1", "save"}
+	if !slices.Equal(r.calls, want) || !slices.Equal(r.deletedDNS, []string{"manual"}) || c.syncs != 0 {
+		t.Fatalf("scope or order: %v, deleted %v, syncs %d", r.calls, r.deletedDNS, c.syncs)
+	}
+}
+
+func TestUpdateBoundaries(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain, cidr")
+	c.records[Domain] = nil
+	for i := range 301 {
+		c.records[Domain] = append(c.records[Domain], fmt.Sprintf("d%d.example.com", i))
+	}
+	c.records[CIDR] = nil
+	for i := range 1025 {
+		c.records[CIDR] = append(c.records[CIDR], fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+	}
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.addedDNS) != 2 || r.addedDNS[0].Name != "tropa_youtube_1" || r.addedDNS[1].Name != "tropa_youtube_2" || len(r.addedDNS[0].Domains) != 300 || len(r.addedDNS[1].Domains) != 1 || !slices.Equal(r.batchSizes, []int{1024, 1}) {
+		t.Fatalf("wrong shape: %d groups, batches %v", len(r.addedDNS), r.batchSizes)
+	}
+}
+
+func TestUpdateRejectsForeignNameCollision(t *testing.T) {
+	a, r, _, _ := serviceSetup(t, "domain")
+	r.bindings = append(r.bindings, DNSBinding{"tropa_youtube_1", "Wireguard1"}, DNSBinding{"tropa_youtube_1", "Wireguard2"})
+	if err := a.UpdateService(t.Context()); err == nil || len(r.calls) != 0 {
+		t.Fatalf("shared collision: err=%v calls=%v", err, r.calls)
+	}
+}
+
+func TestUpdateFailsBeforeAnyMutation(t *testing.T) {
+	for _, name := range []string{"missing snapshot", "empty", "invalid final CIDR", "absent interface", "disabled"} {
+		t.Run(name, func(t *testing.T) {
+			a, r, c, _ := serviceSetup(t, "domain, cidr")
+			switch name {
+			case "missing snapshot":
+				c.err = errors.New("missing snapshot")
+			case "empty":
+				c.records[CIDR] = nil
+			case "invalid final CIDR":
+				for i := range 301 {
+					c.records[CIDR] = append(c.records[CIDR], fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+				}
+				c.records[CIDR] = append(c.records[CIDR], "invalid")
+			case "absent interface":
+				r.info.InterfaceIDs = nil
+			case "disabled":
+				s, err := a.State.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(s.ConfigPath, []byte(strings.Replace(twoRouters, "update: true", "update: false", 1)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := a.UpdateService(t.Context())
+			if (err == nil) != (name == "disabled") || len(r.calls) != 0 {
+				t.Fatalf("err=%v calls=%v", err, r.calls)
+			}
+		})
+	}
+}
+
+func TestUpdateOnlyRequestedType(t *testing.T) {
+	for _, kind := range []string{"domain", "cidr"} {
+		t.Run(kind, func(t *testing.T) {
+			a, r, _, _ := serviceSetup(t, kind)
+			if err := a.UpdateService(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}
+			if kind == "cidr" {
+				want = []string{"delete routes Wireguard1", "add routes Wireguard1", "save"}
+			}
+			if !slices.Equal(r.calls, want) {
+				t.Fatalf("calls %v", r.calls)
+			}
+		})
+	}
+}
+
+func TestDeleteInterfaceData(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		kind        Kind
+		empty, fail bool
+		want        []string
+	}{
+		{name: "domains", kind: Domain, want: []string{"delete DNS Wireguard1", "save"}},
+		{name: "routes", kind: CIDR, want: []string{"delete routes Wireguard1", "save"}},
+		{name: "empty", kind: Domain, empty: true},
+		{name: "failure", kind: CIDR, fail: true, want: []string{"delete routes Wireguard1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, c, _ := serviceSetup(t, "")
+			if tc.empty {
+				r.bindings = nil
+			}
+			r.failDelete = tc.fail
+			err := a.DeleteInterfaceData(t.Context(), tc.kind)
+			if (err != nil) != tc.fail || tc.fail && !strings.Contains(err.Error(), "partially") {
+				t.Fatalf("error %v", err)
+			}
+			if !slices.Equal(r.calls, tc.want) || c.syncs+c.lookups != 0 {
+				t.Fatalf("calls %v, syncs %d, lookups %d", r.calls, c.syncs, c.lookups)
+			}
+			if tc.name == "domains" && !slices.Equal(r.deletedDNS, []string{"manual"}) {
+				t.Fatalf("deleted %v", r.deletedDNS)
+			}
+		})
+	}
+}
+
+func TestUpdateRepoOnlySyncs(t *testing.T) {
+	a, _, c, opens := serviceSetup(t, "")
+	if err := a.UpdateRepo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c.syncs != 1 || *opens != 0 {
+		t.Fatalf("syncs: %d, opens: %d", c.syncs, *opens)
+	}
+}
