@@ -61,13 +61,21 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 				return servicePlan{}, fmt.Errorf("service %s (%s): %w", name, kind, err)
 			}
 			if len(list) == 0 {
-				return servicePlan{}, fmt.Errorf("service %s (%s): no data", name, kind)
+				a.progress("Warning: service %s (%s): no data, skipped", name, kind)
+				continue
 			}
 			switch Kind(kind) {
 			case Domain:
-				domains, err := normalizeDomains(list)
-				if err != nil {
-					return servicePlan{}, fmt.Errorf("service %s: %w", name, err)
+				domains, singleLabel, unsupported := normalizeDomains(list)
+				if singleLabel > 0 {
+					a.progress("Warning: service %s: skipped %d single-label domain rule(s)", name, singleLabel)
+				}
+				if unsupported > 0 {
+					a.progress("Warning: service %s: skipped %d unsupported domain rule(s)", name, unsupported)
+				}
+				if len(domains) == 0 {
+					a.progress("Warning: service %s (%s): no usable domains, skipped", name, kind)
+					continue
 				}
 				n := 1
 				for chunk := range slices.Chunk(domains, domainsPerGroup) {
@@ -92,21 +100,30 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 	return plan, nil
 }
 
-func normalizeDomains(values []string) ([]string, error) {
+func normalizeDomains(values []string) (domains []string, singleLabel, unsupported int) {
 	seen := make(map[string]bool, len(values))
+nextDomain:
 	for _, value := range values {
 		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
-		if len(domain) > 253 || !strings.Contains(domain, ".") {
-			return nil, fmt.Errorf("invalid domain %q", value)
+		if len(domain) > 253 {
+			unsupported++
+			continue
 		}
-		for _, label := range strings.Split(domain, ".") {
+		labels := strings.Split(domain, ".")
+		for _, label := range labels {
 			if !domainLabel.MatchString(label) {
-				return nil, fmt.Errorf("invalid domain %q", value)
+				unsupported++
+				continue nextDomain
 			}
+		}
+		if len(labels) == 1 {
+			// Cedra can return suffix rules like bbc for the whole .bbc zone.
+			singleLabel++
+			continue
 		}
 		seen[domain] = true
 	}
-	return slices.Sorted(maps.Keys(seen)), nil
+	return slices.Sorted(maps.Keys(seen)), singleLabel, unsupported
 }
 
 func (a *App) verifiedRouter(ctx context.Context, cfg settings.Router) (Router, error) {
@@ -190,6 +207,10 @@ func (a *App) UpdateService(ctx context.Context) error {
 	plan, err := a.prepare(ctx, cfg.ServicesPath)
 	if err != nil {
 		return fmt.Errorf("router %s: prepare update: %w", cfg.Name, err)
+	}
+	if len(plan.groups) == 0 && len(plan.routes) == 0 {
+		a.progress("No service data to apply: %s (router unchanged)", cfg.Name)
+		return nil
 	}
 	r, err := a.verifiedRouter(ctx, cfg)
 	if err != nil {

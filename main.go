@@ -35,22 +35,24 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, open app.Ope
 	}
 	a := &app.App{
 		State: settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
-		Open:  open, Progress: errOut, Catalog: userCatalog{},
+		Open:  open, Progress: errOut, Catalog: userCatalog{executable: os.Executable},
 	}
 	cmd := cli.NewRoot(a, out, errOut)
 	cmd.SetArgs(args)
 	return cmd.ExecuteContext(ctx)
 }
 
-// Read-only and deletion commands do not even need a valid user cache directory.
-type userCatalog struct{}
+// Catalog commands share snapshots in the cedra directory beside the binary.
+type userCatalog struct {
+	executable func() (string, error)
+}
 
-func (userCatalog) open() (app.Catalog, error) {
-	dir, err := os.UserCacheDir()
+func (u userCatalog) open() (app.Catalog, error) {
+	path, err := u.executable()
 	if err != nil {
-		return nil, fmt.Errorf("locate user cache: %w", err)
+		return nil, fmt.Errorf("locate executable for Cedra snapshots: %w", err)
 	}
-	return catalog.Open(filepath.Join(dir, "tropa", "snapshots"))
+	return catalog.Open(filepath.Join(filepath.Dir(path), "cedra"))
 }
 func (u userCatalog) Sync(ctx context.Context) error {
 	c, err := u.open()

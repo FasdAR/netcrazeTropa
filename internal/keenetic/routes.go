@@ -88,7 +88,22 @@ func (c *client) DeleteRoutes(ctx context.Context, iface string, prefixes []neti
 			seen[row.destination] = true
 		}
 	}
-	return execute(ctx, commands)
+	if len(commands) == 0 {
+		return nil
+	}
+	if err := execute(ctx, commands); err != nil {
+		return err
+	}
+	remaining, err := c.routeRows(ctx, iface)
+	if err != nil {
+		return fmt.Errorf("verify static routes after deletion: %w", err)
+	}
+	for _, row := range remaining {
+		if wanted[row.prefix] {
+			return fmt.Errorf("static route %s is still configured on %s", row.prefix, iface)
+		}
+	}
+	return nil
 }
 
 func (c *client) AddRoutes(ctx context.Context, iface string, prefixes []netip.Prefix) error {

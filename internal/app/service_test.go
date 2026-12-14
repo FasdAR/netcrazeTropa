@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,13 +17,17 @@ import (
 
 type serviceCatalog struct {
 	records        map[Kind][]string
+	emptyService   string
 	err            error
 	syncs, lookups int
 }
 
 func (c *serviceCatalog) Sync(context.Context) error { c.syncs++; return c.err }
-func (c *serviceCatalog) Lookup(_ string, kind Kind) ([]string, error) {
+func (c *serviceCatalog) Lookup(service string, kind Kind) ([]string, error) {
 	c.lookups++
+	if service == c.emptyService {
+		return nil, c.err
+	}
 	return c.records[kind], c.err
 }
 
@@ -109,6 +114,84 @@ func TestUpdateServiceOrderAndScope(t *testing.T) {
 	}
 }
 
+func TestUpdateSkipsSingleLabelRulesWithWarning(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain")
+	c.records[Domain] = []string{"bbc", "bbc.co.uk", "BBC.COM."}
+	var progress bytes.Buffer
+	a.Progress = &progress
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.addedDNS) != 1 || !slices.Equal(r.addedDNS[0].Domains, []string{"bbc.co.uk", "bbc.com"}) {
+		t.Fatalf("unexpected uploads: %v", r.addedDNS)
+	}
+	if !strings.Contains(progress.String(), "skipped 1 single-label domain rule") {
+		t.Fatalf("missing skip warning: %s", progress.String())
+	}
+}
+
+func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain")
+	s, err := a.State.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+	if err := os.WriteFile(path, []byte("services: {stitch: [domain], youtube: [domain]}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.emptyService = "stitch"
+	var progress bytes.Buffer
+	a.Progress = &progress
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(progress.String(), "service stitch (domain): no data, skipped") {
+		t.Fatalf("missing warning: %s", &progress)
+	}
+	if len(r.addedDNS) != 1 || r.addedDNS[0].Name != "tropa_youtube_1" || !slices.Equal(r.calls, []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}) {
+		t.Fatalf("unexpected uploads or calls: %v, %v", r.addedDNS, r.calls)
+	}
+}
+
+func TestUpdateLeavesEmptyTypesUntouched(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		domains, routes, calls []string
+	}{
+		{name: "empty CIDR", domains: []string{"example.com"}, calls: []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}},
+		{name: "empty domains", routes: []string{"198.51.100.0/24"}, calls: []string{"delete routes Wireguard1", "add routes Wireguard1", "save"}},
+		{name: "no usable entries", domains: []string{"bbc", "_domainkey.youtube.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, c, opens := serviceSetup(t, "domain, cidr")
+			c.records[Domain], c.records[CIDR] = tc.domains, tc.routes
+			if err := a.UpdateService(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(r.calls, tc.calls) || (len(tc.calls) == 0 && *opens != 0) {
+				t.Fatalf("opens=%d, mutations=%v", *opens, r.calls)
+			}
+		})
+	}
+}
+
+func TestUpdateSkipsUnsupportedDNSNames(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain")
+	c.records[Domain] = []string{"_domainkey.youtube.com", "bad..example.com", "youtube.com"}
+	var progress bytes.Buffer
+	a.Progress = &progress
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.addedDNS) != 1 || !slices.Equal(r.addedDNS[0].Domains, []string{"youtube.com"}) {
+		t.Fatalf("unexpected uploads: %v", r.addedDNS)
+	}
+	if !strings.Contains(progress.String(), "skipped 2 unsupported domain rule(s)") {
+		t.Fatalf("missing skip warning: %s", &progress)
+	}
+}
+
 func TestUpdateBoundaries(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain, cidr")
 	c.records[Domain] = nil
@@ -136,14 +219,12 @@ func TestUpdateRejectsForeignNameCollision(t *testing.T) {
 }
 
 func TestUpdateFailsBeforeAnyMutation(t *testing.T) {
-	for _, name := range []string{"missing snapshot", "empty", "invalid final CIDR", "absent interface", "disabled"} {
+	for _, name := range []string{"missing snapshot", "invalid final CIDR", "absent interface", "disabled"} {
 		t.Run(name, func(t *testing.T) {
 			a, r, c, _ := serviceSetup(t, "domain, cidr")
 			switch name {
 			case "missing snapshot":
 				c.err = errors.New("missing snapshot")
-			case "empty":
-				c.records[CIDR] = nil
 			case "invalid final CIDR":
 				for i := range 301 {
 					c.records[CIDR] = append(c.records[CIDR], fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))

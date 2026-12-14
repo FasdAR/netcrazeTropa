@@ -163,8 +163,13 @@ func execute(ctx context.Context, commands []string) error {
 				return errors.New("missing RCI command status")
 			}
 			for _, status := range result.Parse.Status {
-				if status.Status != gokeenrestapi.StatusOK {
-					return errors.New("non-success RCI command status")
+				// RCI can return informational statuses instead of an explicit OK.
+				// gokeenapi handles explicit router errors; reject malformed statuses.
+				if strings.TrimSpace(status.Status) == "" {
+					return errors.New("empty RCI command status")
+				}
+				if strings.EqualFold(strings.TrimSpace(status.Status), gokeenrestapi.StatusError) {
+					return errors.New("router reported an RCI command error")
 				}
 			}
 		}

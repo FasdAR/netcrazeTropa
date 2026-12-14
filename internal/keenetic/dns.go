@@ -51,7 +51,7 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 			other[b.Name] = true
 		}
 	}
-	var unlink, drop []string
+	var unlink []string
 	seen := map[string]bool{}
 	for _, name := range names {
 		if !target[name] || seen[name] {
@@ -62,14 +62,56 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 		}
 		seen[name] = true
 		unlink = append(unlink, fmt.Sprintf("no dns-proxy route object-group %s %s", name, iface))
-		if !other[name] {
-			drop = append(drop, "no object-group fqdn "+name)
-		}
+	}
+	if len(unlink) == 0 {
+		return nil
 	}
 	if err := execute(ctx, unlink); err != nil {
 		return err
 	}
-	return execute(ctx, drop)
+	bindings, err = c.DNSBindings(ctx)
+	if err != nil {
+		return fmt.Errorf("verify DNS bindings after deletion: %w", err)
+	}
+	unbound := map[string]bool{}
+	for _, b := range bindings {
+		if !seen[b.Name] {
+			continue
+		}
+		if b.InterfaceID == iface {
+			return fmt.Errorf("DNS group %q is still bound to %s", b.Name, iface)
+		}
+		if b.InterfaceID == "" {
+			unbound[b.Name] = true
+		} else {
+			other[b.Name] = true
+		}
+	}
+	var drop []string
+	dropped := map[string]bool{}
+	for _, name := range names {
+		if !unbound[name] || other[name] || dropped[name] {
+			continue
+		}
+		drop = append(drop, "no object-group fqdn "+name)
+		dropped[name] = true
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	if err := execute(ctx, drop); err != nil {
+		return err
+	}
+	bindings, err = c.DNSBindings(ctx)
+	if err != nil {
+		return fmt.Errorf("verify DNS groups after deletion: %w", err)
+	}
+	for _, b := range bindings {
+		if dropped[b.Name] {
+			return fmt.Errorf("DNS group %q still exists after deletion", b.Name)
+		}
+	}
+	return nil
 }
 
 func (c *client) AddDNS(ctx context.Context, iface string, groups []app.DomainGroup) error {

@@ -58,11 +58,28 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/rci/show/interface":
 		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
 	case "/rci/object-group/fqdn":
-		_, _ = fmt.Fprint(w, `{"manual":{},"shared":{},"other":{},"unbound":{}}`)
+		groups := map[string]any{"manual": struct{}{}, "shared": struct{}{}, "other": struct{}{}, "unbound": struct{}{}}
+		if slices.Contains(f.requests, "no object-group fqdn manual") {
+			delete(groups, "manual")
+		}
+		_ = json.NewEncoder(w).Encode(groups)
 	case "/rci/dns-proxy/route":
-		_, _ = fmt.Fprint(w, `[{"group":"manual","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard2"},{"group":"other","interface":"Wireguard2"}]`)
+		rows := []string{`{"group":"shared","interface":"Wireguard2"}`, `{"group":"other","interface":"Wireguard2"}`}
+		for _, group := range []string{"manual", "shared"} {
+			if f.mode == "dns-unchanged" || !slices.Contains(f.requests, "no dns-proxy route object-group "+group+" Wireguard1") {
+				rows = append(rows, fmt.Sprintf(`{"group":%q,"interface":"Wireguard1"}`, group))
+			}
+		}
+		_, _ = fmt.Fprint(w, "["+strings.Join(rows, ",")+"]")
 	case "/rci/ip/route":
-		_, _ = fmt.Fprint(w, `[{"host":"192.0.2.1","interface":"Wireguard1"},{"network":"198.51.100.0","mask":"255.255.255.0","interface":"Wireguard1","auto":true},{"host":"203.0.113.1","interface":"Wireguard2"},{"host":"198.51.100.7","interface":"Wireguard1","dynamic":true}]`)
+		rows := []string{`{"host":"203.0.113.1","interface":"Wireguard2"}`, `{"host":"198.51.100.7","interface":"Wireguard1","dynamic":true}`}
+		if f.mode == "routes-unchanged" || !slices.Contains(f.requests, "no ip route 192.0.2.1 Wireguard1") {
+			rows = append(rows, `{"host":"192.0.2.1","interface":"Wireguard1"}`)
+		}
+		if f.mode == "routes-unchanged" || !slices.Contains(f.requests, "no ip route 198.51.100.0 255.255.255.0 Wireguard1") {
+			rows = append(rows, `{"network":"198.51.100.0","mask":"255.255.255.0","interface":"Wireguard1","auto":true}`)
+		}
+		_, _ = fmt.Fprint(w, "["+strings.Join(rows, ",")+"]")
 	case "/rci/":
 		var req []struct{ Parse string }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -72,7 +89,7 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		results := make([]string, 0, len(req))
 		for _, cmd := range req {
 			f.requests = append(f.requests, cmd.Parse)
-			result := `{"parse":{"status":[{"status":"ok"}]}}`
+			result := `{"parse":{"status":[{"status":"message","message":"operation completed"}]}}`
 			if f.mode == "command-error" {
 				result = `{"parse":{"status":[{"status":"error","code":"test","message":"` + testCookie + `"}]}}`
 			}
@@ -170,16 +187,16 @@ func TestRouterChild(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	switch mode {
-	case "dns", "command-error", "transport-error":
+	case "dns", "dns-unchanged", "command-error", "transport-error":
 		err = r.DeleteDNS(t.Context(), "Wireguard1", []string{"manual", "shared", "other"})
-		if mode != "dns" {
+		if mode == "command-error" || mode == "transport-error" {
 			if err == nil {
 				t.Fatal("RCI status error ignored")
 			}
 			fmt.Fprintln(os.Stderr, err)
 			return
 		}
-	case "routes":
+	case "routes", "routes-unchanged":
 		routes, readErr := r.StaticRoutes(t.Context(), "Wireguard1")
 		if readErr != nil {
 			t.Fatal(readErr)
@@ -188,6 +205,12 @@ func TestRouterChild(t *testing.T) {
 			t.Fatalf("unexpected static routes %v", routes)
 		}
 		err = r.DeleteRoutes(t.Context(), "Wireguard1", routes)
+	}
+	if strings.HasSuffix(mode, "-unchanged") {
+		if err == nil || !strings.Contains(err.Error(), "still") {
+			t.Fatalf("expected failed verification, got %v", err)
+		}
+		return
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +238,16 @@ func TestStaticRoutesOnlySelectedInterface(t *testing.T) {
 		t.Fatalf("commands %v", f.Requests)
 	}
 }
+func TestDeletionRejectsInformationalResponseWithoutChange(t *testing.T) {
+	t.Run("DNS", func(t *testing.T) {
+		f := runRouterCase(t, "dns-unchanged")
+		if len(f.Requests) != 2 {
+			t.Fatalf("must not delete objects while bindings remain: %v", f.Requests)
+		}
+	})
+	t.Run("routes", func(t *testing.T) { runRouterCase(t, "routes-unchanged") })
+}
+
 func TestMutationIsNotRetriedAfterTransportError(t *testing.T) {
 	f := runRouterCase(t, "transport-error")
 	if !slices.Equal(f.Requests, []string{"mutation attempted"}) {

@@ -23,6 +23,29 @@ func (e endpoint) Info(context.Context) (app.RouterInfo, error) {
 	return app.RouterInfo{Name: e.url, NDMS: "5.1", InterfaceIDs: []string{"Wireguard1"}}, nil
 }
 
+func TestCatalogReadsCedraDirectoryBesideExecutable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	bin := filepath.Join(t.TempDir(), "bin")
+	catalogDir := filepath.Join(bin, "cedra")
+	if err := os.MkdirAll(catalogDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{
+		"iplist.json": `{"example.org":{"name":"example.org","group":"example","domains":["example.org"]}}`,
+		"v2fly.yml":   "lists:\n  - name: example\n    length: 1\n    rules:\n      - 'domain:example.net'\n",
+	}
+	for name, data := range fixtures {
+		if err := os.WriteFile(filepath.Join(catalogDir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := userCatalog{executable: func() (string, error) { return filepath.Join(bin, "tropa"), nil }}
+	got, err := c.Lookup("example", app.Domain)
+	if err != nil || !slices.Equal(got, []string{"example.net", "example.org"}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
 func TestRouterSwitchAcrossInvocations(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
