@@ -1,0 +1,174 @@
+// Package keenetic adapts gokeenapi's process-scoped RCI client to the app's router port.
+package keenetic
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
+	kc "github.com/noksa/gokeenapi/pkg/config"
+	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
+	models "github.com/noksa/gokeenapi/pkg/gokeenrestapimodels"
+)
+
+var token = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+var connection struct {
+	sync.Mutex
+	cfg     *settings.Router
+	tempDir string
+	closed  bool
+}
+
+type client struct{ name, interfaceID string }
+
+type silentLogger struct{}
+
+func (silentLogger) Errorf(string, ...any) {}
+func (silentLogger) Warnf(string, ...any)  {}
+func (silentLogger) Debugf(string, ...any) {}
+
+// Open binds the library to a single router for this invocation.
+func Open(cfg settings.Router) (app.Router, error) {
+	connection.Lock()
+	defer connection.Unlock()
+	if connection.closed {
+		return nil, errors.New("router session is closed")
+	}
+	if connection.cfg != nil {
+		if *connection.cfg != cfg {
+			return nil, errors.New("a different router is already configured for this process")
+		}
+		return &client{cfg.Name, cfg.InterfaceID}, nil
+	}
+	dir, err := os.MkdirTemp("", "tropa-router-")
+	if err != nil {
+		return nil, err
+	}
+	kc.Cfg = kc.GokeenapiConfig{Keenetic: kc.Keenetic{URL: strings.TrimRight(cfg.URL, "/"), Login: cfg.Login, Password: cfg.Password}, DataDir: dir}
+	httpClient, err := gokeenrestapi.Common.GetApiClient()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, safeError(nil, "initialize REST session", err)
+	}
+	httpClient.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient.SetLogger(silentLogger{})
+	httpClient.SetResponseBodyLimit(8 << 20)
+	connection.cfg = &cfg
+	connection.tempDir = dir
+	return &client{cfg.Name, cfg.InterfaceID}, nil
+}
+
+// Close removes the library's private temporary session cache at process exit.
+func Close() error {
+	connection.Lock()
+	defer connection.Unlock()
+	if connection.tempDir == "" {
+		return nil
+	}
+	err := os.RemoveAll(connection.tempDir)
+	connection.tempDir = ""
+	connection.closed = true
+	return err
+}
+
+func safeError(ctx context.Context, stage string, err error) error {
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", stage, ctx.Err())
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", stage, context.DeadlineExceeded)
+	}
+	// Library errors can include the response body or router-provided messages.
+	return fmt.Errorf("%s: router request failed (check connectivity, credentials and firmware)", stage)
+}
+
+func get[T any](ctx context.Context, path string) (T, error) {
+	var result T
+	b, err := gokeenrestapi.Common.ExecuteGetSubPathContext(ctx, path)
+	if err != nil {
+		return result, safeError(ctx, path, err)
+	}
+	if len(b) == 0 || strings.TrimSpace(string(b)) == "null" || json.Unmarshal(b, &result) != nil {
+		return result, fmt.Errorf("%s: unexpected RCI response", path)
+	}
+	return result, nil
+}
+
+func (c *client) Info(ctx context.Context) (app.RouterInfo, error) {
+	v, err := get[models.Version](ctx, "/rci/show/version")
+	if err != nil {
+		return app.RouterInfo{}, err
+	}
+	ndms := v.Ndm.Exact
+	if ndms == "" {
+		ndms = v.Title
+	}
+	if ndms == "" {
+		return app.RouterInfo{}, errors.New("router did not report an NDMS version")
+	}
+	rows, err := get[map[string]models.RciShowInterface](ctx, "/rci/show/interface")
+	if err != nil {
+		return app.RouterInfo{}, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.Id == "" {
+			return app.RouterInfo{}, errors.New("router returned an interface without an ID")
+		}
+		ids = append(ids, row.Id)
+	}
+	slices.Sort(ids)
+	name := v.Model
+	if name == "" {
+		name = c.name
+	}
+	return app.RouterInfo{Name: name, NDMS: ndms, InterfaceIDs: slices.Compact(ids)}, nil
+}
+
+func (c *client) checkScope(iface string) error {
+	if iface != c.interfaceID || !token.MatchString(iface) {
+		return errors.New("operation is outside the configured VPN interface")
+	}
+	return nil
+}
+
+func execute(ctx context.Context, commands []string) error {
+	for chunk := range slices.Chunk(commands, 100) {
+		requests := make([]models.ParseRequest, len(chunk))
+		for i, command := range chunk {
+			requests[i] = models.ParseRequest{Parse: command}
+		}
+		results, err := gokeenrestapi.Common.ExecutePostParseContext(ctx, requests...)
+		if err != nil {
+			return safeError(ctx, "execute RCI command batch", err)
+		}
+		if len(results) != len(requests) {
+			return errors.New("wrong number of RCI command results")
+		}
+		for _, result := range results {
+			if len(result.Parse.Status) == 0 {
+				return errors.New("missing RCI command status")
+			}
+			for _, status := range result.Parse.Status {
+				if status.Status != gokeenrestapi.StatusOK {
+					return errors.New("non-success RCI command status")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (*client) Save(ctx context.Context) error {
+	return execute(ctx, []string{gokeenrestapi.Common.SaveConfigParseRequest().Parse})
+}

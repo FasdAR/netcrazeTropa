@@ -1,0 +1,219 @@
+package keenetic
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
+	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
+)
+
+const testPassword = "secret-test-password"
+const testCookie = "secret-test-cookie"
+
+type routerFixture struct {
+	mode      string
+	mu        sync.Mutex
+	requests  []string
+	authPosts int
+}
+
+func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/auth" {
+		if r.Method == http.MethodGet {
+			w.Header().Set("X-Ndm-Realm", "Keenetic")
+			w.Header().Set("X-Ndm-Challenge", "nonce")
+			w.Header().Set("Set-Cookie", "session="+testCookie)
+			w.WriteHeader(401)
+			return
+		}
+		f.authPosts++
+		var req struct{ Login, Password string }
+		err := json.NewDecoder(r.Body).Decode(&req)
+		if err != nil || req.Login != "operator" || req.Password == testPassword || len(req.Password) != 64 || r.Header.Get("Cookie") != "session="+testCookie || f.mode == "auth-error" {
+			w.WriteHeader(401)
+		}
+		return
+	}
+	if f.authPosts == 0 {
+		w.WriteHeader(401)
+		return
+	}
+	switch r.URL.Path {
+	case "/rci/show/version":
+		fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
+	case "/rci/show/interface":
+		fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
+	case "/rci/object-group/fqdn":
+		fmt.Fprint(w, `{"manual":{},"shared":{},"other":{},"unbound":{}}`)
+	case "/rci/dns-proxy/route":
+		fmt.Fprint(w, `[{"group":"manual","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard1"},{"group":"shared","interface":"Wireguard2"},{"group":"other","interface":"Wireguard2"}]`)
+	case "/rci/ip/route":
+		fmt.Fprint(w, `[{"host":"192.0.2.1","interface":"Wireguard1"},{"network":"198.51.100.0","mask":"255.255.255.0","interface":"Wireguard1","auto":true},{"host":"203.0.113.1","interface":"Wireguard2"},{"host":"198.51.100.7","interface":"Wireguard1","dynamic":true}]`)
+	case "/rci/":
+		var req []struct{ Parse string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		results := make([]string, 0, len(req))
+		for _, cmd := range req {
+			f.requests = append(f.requests, cmd.Parse)
+			result := `{"parse":{"status":[{"status":"ok"}]}}`
+			if f.mode == "command-error" {
+				result = `{"parse":{"status":[{"status":"error","code":"test","message":"` + testCookie + `"}]}}`
+			}
+			results = append(results, result)
+		}
+		fmt.Fprint(w, "["+strings.Join(results, ",")+"]")
+	default:
+		w.WriteHeader(404)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type observation struct {
+	Requests  []string
+	AuthPosts int
+}
+
+func runRouterCase(t *testing.T, mode string) observation {
+	t.Helper()
+	resultFile := filepath.Join(t.TempDir(), "observed.json")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRouterChild$")
+	cmd.Env = append(os.Environ(), "TROPA_TEST_MODE="+mode, "TROPA_TEST_RESULT="+resultFile)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), testPassword) || strings.Contains(string(out), testCookie) {
+		t.Fatal("adapter leaked credentials")
+	}
+	data, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result observation
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestRouterChild(t *testing.T) {
+	mode := os.Getenv("TROPA_TEST_MODE")
+	if mode == "" {
+		t.Skip("subprocess only")
+	}
+	r, err := Open(settings.Router{URL: "http://router.test", Name: "home", Login: "operator", Password: testPassword, InterfaceID: "Wireguard1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	fixture := &routerFixture{mode: mode}
+	httpClient, err := gokeenrestapi.Common.GetApiClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient.GetClient().Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		fixture.ServeHTTP(w, request)
+		response := w.Result()
+		response.Request = request
+		return response, nil
+	})
+	t.Cleanup(func() {
+		data, err := json.Marshal(observation{fixture.requests, fixture.authPosts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("TROPA_TEST_RESULT"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	info, err := r.Info(t.Context())
+	if mode == "auth-error" {
+		if err == nil {
+			t.Fatal("authenticated unexpectedly")
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "Keenetic Test" || info.NDMS != "5.1.2" || !slices.Equal(info.InterfaceIDs, []string{"GigabitEthernet0", "Wireguard1"}) {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+	switch mode {
+	case "dns", "command-error":
+		err = r.DeleteDNS(t.Context(), "Wireguard1", []string{"manual", "shared", "other"})
+		if mode == "command-error" {
+			if err == nil {
+				t.Fatal("RCI status error ignored")
+			}
+			fmt.Fprintln(os.Stderr, err)
+			return
+		}
+	case "routes":
+		routes, readErr := r.StaticRoutes(t.Context(), "Wireguard1")
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(routes) != 2 {
+			t.Fatalf("unexpected static routes %v", routes)
+		}
+		err = r.DeleteRoutes(t.Context(), "Wireguard1", routes)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInfoAuthenticated(t *testing.T) {
+	f := runRouterCase(t, "info")
+	if f.AuthPosts != 1 {
+		t.Fatalf("auth posts = %d", f.AuthPosts)
+	}
+}
+func TestAuthenticationErrorDoesNotLeakCredentials(t *testing.T) { runRouterCase(t, "auth-error") }
+func TestDNSDeletesTargetBindingButKeepsSharedObject(t *testing.T) {
+	f := runRouterCase(t, "dns")
+	want := []string{"no dns-proxy route object-group manual Wireguard1", "no dns-proxy route object-group shared Wireguard1", "no object-group fqdn manual"}
+	if !slices.Equal(f.Requests, want) {
+		t.Fatalf("commands %v", f.Requests)
+	}
+}
+func TestStaticRoutesOnlySelectedInterface(t *testing.T) {
+	f := runRouterCase(t, "routes")
+	want := []string{"no ip route 192.0.2.1 Wireguard1", "no ip route 198.51.100.0 255.255.255.0 Wireguard1"}
+	if !slices.Equal(f.Requests, want) {
+		t.Fatalf("commands %v", f.Requests)
+	}
+}
+func TestCommandErrorStopsMutation(t *testing.T) {
+	f := runRouterCase(t, "command-error")
+	want := []string{"no dns-proxy route object-group manual Wireguard1", "no dns-proxy route object-group shared Wireguard1"}
+	if !slices.Equal(f.Requests, want) {
+		t.Fatalf("unexpected commands after failed unbind: %v", f.Requests)
+	}
+}
