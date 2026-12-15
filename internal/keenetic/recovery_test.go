@@ -29,7 +29,23 @@ func TestConfigChecksum(t *testing.T) {
 
 func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bool {
 	switch r.URL.Path {
-	case "/ci/startup-config.txt", "/ci/running-config.txt":
+	case "/rci/show/running-config":
+		switch f.mode {
+		case "recovery-live-error":
+			_, _ = fmt.Fprint(w, `{"status":[{"status":"error","code":"3867644","message":"private"}],"message":["interface Wireguard1","end"]}`)
+		case "recovery-live-empty":
+			_, _ = fmt.Fprint(w, `{"message":[]}`)
+		case "recovery-live-mask":
+			_, _ = fmt.Fprint(w, `{"message":["interface Wireguard1","    password ****","end"]}`)
+		case "recovery-live-invalid":
+			_, _ = fmt.Fprint(w, `{"message":"private"}`)
+		default:
+			_, _ = fmt.Fprint(w, `{"message":["interface Wireguard1","    ip mtu 1200","end"]}`)
+		}
+	case "/ci/startup-config.txt":
+		if r.URL.Scheme != "https" {
+			f.requests = append(f.requests, "insecure export")
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		switch f.mode {
 		case "recovery-html":
@@ -101,7 +117,12 @@ func testRecovery(t *testing.T, r app.RecoveryRouter, mode string) {
 			t.Fatal("lost response")
 		}
 		return
-	case "recovery-html", "recovery-short", "recovery-redirect", "recovery-mask":
+	case "recovery-live-error", "recovery-live-empty", "recovery-live-mask", "recovery-live-invalid":
+		if _, err := r.Running(ctx); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("invalid live response accepted or leaked", err)
+		}
+		return
+	case "recovery-http", "recovery-html", "recovery-short", "recovery-redirect", "recovery-mask":
 		if _, err := r.Startup(ctx); err == nil {
 			t.Fatal("invalid download accepted")
 		}
@@ -113,7 +134,7 @@ func testRecovery(t *testing.T, r app.RecoveryRouter, mode string) {
 		if b, err := r.Startup(ctx); err != nil || string(b) != rawConfig {
 			t.Fatal("startup", err)
 		}
-		if b, err := r.Running(ctx); err != nil || string(b) != rawConfig {
+		if b, err := r.Running(ctx); err != nil || string(b) != "interface Wireguard1\n    ip mtu 1200\nend" {
 			t.Fatal("running", err)
 		}
 	}
@@ -122,7 +143,7 @@ func testRecovery(t *testing.T, r app.RecoveryRouter, mode string) {
 	}
 }
 func TestRecoveryTransfer(t *testing.T) {
-	for _, suffix := range []string{"", "-html", "-short", "-mask", "-redirect", "-port", "-denied", "-error", "-lost"} {
+	for _, suffix := range []string{"", "-html", "-short", "-mask", "-redirect", "-port", "-denied", "-error", "-lost", "-http", "-live-error", "-live-empty", "-live-mask", "-live-invalid"} {
 		t.Run("recovery"+suffix, func(t *testing.T) {
 			got := runRouterCase(t, "recovery"+suffix)
 			var want []string

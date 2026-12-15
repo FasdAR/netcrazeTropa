@@ -156,7 +156,12 @@ func TestRouterChild(t *testing.T) {
 	if mode == "" {
 		t.Skip("subprocess only")
 	}
-	r, err := Open(settings.Router{URL: "http://router.test", Name: "home", Login: "operator", Password: testPassword, InterfaceID: "Wireguard1"})
+	fixture := &routerFixture{mode: mode}
+	url := "http://router.test"
+	if strings.HasPrefix(mode, "recovery") && mode != "recovery-http" {
+		url = "https://router.test"
+	}
+	r, err := Open(settings.Router{URL: url, Name: "home", Login: "operator", Password: testPassword, InterfaceID: "Wireguard1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +170,6 @@ func TestRouterChild(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	fixture := &routerFixture{mode: mode}
 	httpClient, err := gokeenrestapi.Common.GetApiClient()
 	if err != nil {
 		t.Fatal(err)

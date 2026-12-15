@@ -7,42 +7,77 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
+	models "github.com/noksa/gokeenapi/pkg/gokeenrestapimodels"
 )
 
 func (c *client) Startup(ctx context.Context) ([]byte, error) {
-	return downloadConfig(ctx, "/ci/startup-config.txt")
-}
-func (c *client) Running(ctx context.Context) ([]byte, error) {
-	return downloadConfig(ctx, "/ci/running-config.txt")
-}
-
-// Unlike the CLI message array, /ci/ preserves headers, indentation and CRLF.
-func downloadConfig(ctx context.Context, path string) ([]byte, error) {
-	api, err := gokeenrestapi.Common.GetApiClient()
+	data, err := downloadConfig(ctx, "/ci/startup-config.txt")
 	if err != nil {
-		return nil, safeError(ctx, path, err)
+		return nil, err
 	}
-	resp, err := api.R().SetContext(ctx).Get(path)
-	if err != nil || resp.StatusCode() != 200 {
-		return nil, safeError(ctx, path, err)
-	}
-	data := resp.Body()
-	if !validateConfig(data, path == "/ci/running-config.txt") {
+	if !validExport(data) {
 		return nil, errExport
 	}
 	return data, nil
 }
 
-func validExport(data []byte) bool {
-	return validateConfig(data, false)
+// Use ShowRunningConfig's wire format, but preserve cancellation and inspect
+// status: RCI can return an error envelope with HTTP 200.
+func (c *client) Running(ctx context.Context) ([]byte, error) {
+	data, err := downloadConfig(ctx, "/rci/show/running-config")
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		models.RunningConfig
+		Status []struct{ Status string }
+	}
+	if json.Unmarshal(data, &reply) != nil {
+		return nil, errors.New("invalid running-config response")
+	}
+	for _, st := range reply.Status {
+		if st.Status != "ok" && st.Status != "message" {
+			return nil, errors.New("router rejected running-config request")
+		}
+	}
+	live := []byte(strings.Join(reply.Message, "\n"))
+	if !hasConfigBody(live) {
+		return nil, errors.New("incomplete running-config response")
+	}
+	return live, nil
 }
 
-func validateConfig(data []byte, running bool) bool {
-	if !bytes.HasPrefix(data, []byte("! $$")) || !bytes.Contains(data, []byte("\ninterface ")) || bytes.Contains(data, []byte("****")) || bytes.Contains(data, []byte("<redacted>")) || bytes.ContainsRune(data, 0) {
+func downloadConfig(ctx context.Context, path string) ([]byte, error) {
+	api, err := gokeenrestapi.Common.GetApiClient()
+	if err != nil {
+		return nil, safeError(ctx, path, err)
+	}
+	if !strings.HasPrefix(api.BaseURL, "https://") {
+		return nil, errors.New("configuration backup requires an HTTPS router URL")
+	}
+	resp, err := api.R().SetContext(ctx).Get(path)
+	if err != nil {
+		return nil, safeError(ctx, path, err)
+	}
+	if resp.StatusCode() != 200 {
+		return nil, fmt.Errorf("%s: HTTP %d", path, resp.StatusCode())
+	}
+	return resp.Body(), nil
+}
+
+func hasConfigBody(data []byte) bool {
+	return (bytes.HasPrefix(data, []byte("interface ")) || bytes.Contains(data, []byte("\ninterface "))) &&
+		!bytes.Contains(data, []byte("****")) && !bytes.Contains(data, []byte("<redacted>")) && !bytes.ContainsRune(data, 0)
+}
+
+func validExport(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte("! $$")) || !hasConfigBody(data) {
 		return false
 	}
 	var checksum []byte
@@ -65,8 +100,7 @@ func validateConfig(data []byte, running bool) bool {
 		sum := md5.Sum(body)
 		return bytes.EqualFold(checksum, []byte(hex.EncodeToString(sum[:])))
 	}
-	// Live data is never uploaded and must match the validated startup body.
-	return running || bytes.HasSuffix(bytes.TrimSpace(body), []byte("\nend"))
+	return bytes.HasSuffix(bytes.TrimSpace(body), []byte("\nend"))
 }
 
 func (c *client) UploadStartup(ctx context.Context, data []byte) error {
