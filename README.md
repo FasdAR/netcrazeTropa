@@ -66,9 +66,16 @@ chmod 600 config.yaml
 ## Проверки
 
 ```sh
+make build
 go test ./...
 go vet ./...
 golangci-lint run
 ```
 
-Тесты не используют реальные роутеры и не требуют сети после загрузки модулей.
+Тесты не используют реальные роутеры и не требуют сети после загрузки модулей. GitHub Actions запускает эти проверки и проверку `gofmt` на pull request в `master`, при push в `master` и при отправке тегов `v*`.
+
+## Релизы
+
+Готовые бинарники доступны в [GitHub Releases](https://github.com/FasdAR/netcrazeTropa/releases): Linux и macOS (`.tar.gz`), Windows (`.zip`), для `amd64` и `arm64`. Перед распаковкой архив можно сверить с опубликованным `SHA256SUMS`.
+
+Чтобы выпустить новую версию, создайте на нужном коммите `master` тег вида `vMAJOR.MINOR.PATCH` и отправьте его в `origin`. GitHub Actions опубликует релиз только после успешных проверок.

@@ -91,7 +91,8 @@ func (f File) Load() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer in.Close()
+	// Closing this read-only handle does not affect the checksum verification.
+	defer func() { _ = in.Close() }()
 	data, err := io.ReadAll(io.LimitReader(in, f.size+1))
 	if err != nil {
 		return nil, err

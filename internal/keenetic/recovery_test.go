@@ -33,22 +33,22 @@ func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bo
 		w.Header().Set("Content-Type", "application/octet-stream")
 		switch f.mode {
 		case "recovery-html":
-			fmt.Fprint(w, "<html>login</html>")
+			_, _ = fmt.Fprint(w, "<html>login</html>")
 		case "recovery-short":
-			fmt.Fprint(w, rawConfig[:len(rawConfig)-6])
+			_, _ = fmt.Fprint(w, rawConfig[:len(rawConfig)-6])
 		case "recovery-redirect":
 			w.WriteHeader(302)
 		case "recovery-mask":
-			fmt.Fprint(w, strings.Replace(rawConfig, "end", "password ********\r\nend", 1))
+			_, _ = fmt.Fprint(w, strings.Replace(rawConfig, "end", "password ********\r\nend", 1))
 		default:
-			fmt.Fprint(w, rawConfig)
+			_, _ = fmt.Fprint(w, rawConfig)
 		}
 	case "/rci/show/system":
 		if f.authPosts == 1 {
 			w.WriteHeader(401)
 			return true
 		}
-		fmt.Fprint(w, `{"uptime":"42"}`)
+		_, _ = fmt.Fprint(w, `{"uptime":"42"}`)
 	case "/rci/":
 		var req struct {
 			Put struct {
@@ -62,9 +62,9 @@ func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bo
 		}
 		f.requests = append(f.requests, "put")
 		if f.mode == "recovery-port" {
-			fmt.Fprint(w, `{"put":{"port":"bad"}}`)
+			_, _ = fmt.Fprint(w, `{"put":{"port":"bad"}}`)
 		} else {
-			fmt.Fprint(w, `{"put":{"port":"1234"}}`)
+			_, _ = fmt.Fprint(w, `{"put":{"port":"1234"}}`)
 		}
 	case "/fui/":
 		f.requests = append(f.requests, "upload")
@@ -73,7 +73,7 @@ func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bo
 			w.WriteHeader(400)
 			return true
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		b, _ := io.ReadAll(file)
 		if string(b) != rawConfig || h.Filename != "startup-config.txt" || r.FormValue("port") != "1234" {
 			w.WriteHeader(400)
@@ -83,9 +83,9 @@ func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bo
 			w.WriteHeader(403)
 		}
 		if f.mode == "recovery-error" {
-			fmt.Fprint(w, `{"status":[{"status":"error"}]}`)
+			_, _ = fmt.Fprint(w, `{"status":[{"status":"error"}]}`)
 		} else {
-			fmt.Fprint(w, `{}`)
+			_, _ = fmt.Fprint(w, `{}`)
 		}
 	default:
 		return false
