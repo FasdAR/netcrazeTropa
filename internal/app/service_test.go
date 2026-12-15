@@ -49,11 +49,11 @@ func (c *serviceCatalog) Lookup(services []string, kind Kind) ([]LookupResult, e
 
 type serviceRouter struct {
 	infoRouter
-	recoveryFixture
+	downloads         int
+	downloadErr       error
 	verified          *Expected
 	verifyErr         error
 	saveErr           error
-	startup           func(context.Context, Expected) error
 	callsAtVerify     int
 	bindings          []DNSBinding
 	routes            []netip.Prefix
@@ -101,12 +101,6 @@ func (r *serviceRouter) AddRoutes(_ context.Context, iface string, routes []neti
 func (r *serviceRouter) Save(context.Context) error {
 	r.calls = append(r.calls, "save")
 	return r.saveErr
-}
-func (r *serviceRouter) VerifyStartup(ctx context.Context, iface string, want Expected) error {
-	if r.startup != nil {
-		return r.startup(ctx, want)
-	}
-	return nil
 }
 
 func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCatalog, *int) {

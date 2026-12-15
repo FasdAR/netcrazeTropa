@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/FasdAR/netcrazeTropa/internal/app"
 )
 
 const rawConfig = "! $$$ Agent: test\r\n! $$$ Model: Giga\r\ninterface Wireguard1\r\nend\r\n"
@@ -109,7 +107,7 @@ func (f *routerFixture) serveRecovery(w http.ResponseWriter, r *http.Request) bo
 	return true
 }
 
-func testRecovery(t *testing.T, r app.RecoveryRouter, mode string) {
+func testRecovery(t *testing.T, r *client, mode string) {
 	ctx := t.Context()
 	switch mode {
 	case "recovery-lost":

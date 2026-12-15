@@ -209,12 +209,12 @@ func TestRouterChild(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	if strings.HasPrefix(mode, "recovery") {
-		testRecovery(t, r.(app.RecoveryRouter), mode)
+		testRecovery(t, r.(*client), mode)
 		return
 	}
 	switch mode {
 	case "startup", "unsupported", "export-denied":
-		err = r.VerifyStartup(t.Context(), "Wireguard1", app.Expected{Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}})
+		err = r.(*client).VerifyStartup(t.Context(), "Wireguard1", app.Expected{Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}})
 		if mode != "startup" {
 			if err == nil || errors.Is(err, app.ErrStartupUnsupported) != (mode == "unsupported") {
 				t.Fatal(err)

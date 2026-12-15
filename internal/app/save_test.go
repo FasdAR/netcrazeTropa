@@ -1,61 +1,45 @@
 package app
 
 import (
-	"bytes"
-	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 )
 
-func TestSaveConfirmation(t *testing.T) {
-	for _, mode := range []string{"delayed", "timeout", "cancel", "save-error", "unsupported", "read-error"} {
-		t.Run(mode, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				a, r, _, _ := serviceSetup(t, "domain")
-				var log bytes.Buffer
-				a.Progress = &log
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				n := 0
-				if mode == "save-error" {
-					r.saveErr = errors.New("write failed")
-				}
-				r.startup = func(ctx context.Context, want Expected) error {
-					n++
-					if want.Groups == nil || want.Routes != nil || r.calls[len(r.calls)-1] != "save" {
-						t.Fatal("wrong scope/order")
-					}
-					switch mode {
-					case "unsupported":
-						return ErrStartupUnsupported
-					case "read-error":
-						return errors.New("failed")
-					case "cancel":
-						cancel()
-					case "delayed":
-						if n == 2 {
-							return nil
-						}
-					}
-					return ErrSnapshotMismatch
-				}
-				err := a.UpdateService(ctx)
-				if (err == nil) != (mode == "delayed" || mode == "unsupported") || !slices.Equal(r.calls, []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}) {
-					t.Fatalf("err=%v calls=%v", err, r.calls)
-				}
-				if mode == "unsupported" && !strings.Contains(log.String(), "not verified") {
-					t.Fatal(log.String())
-				}
-				if mode == "timeout" && !errors.Is(err, context.DeadlineExceeded) || mode == "cancel" && !errors.Is(err, context.Canceled) {
-					t.Fatal(err)
-				}
-				if n != map[string]int{"delayed": 2, "timeout": 15, "cancel": 1, "save-error": 0, "unsupported": 1, "read-error": 1}[mode] {
-					t.Fatalf("reads=%d", n)
-				}
-			})
+func TestSaveIsFinalOperation(t *testing.T) {
+	for _, op := range []string{"update", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			a, r, _, _ := serviceSetup(t, "domain")
+			var err error
+			if op == "update" {
+				err = a.UpdateService(t.Context())
+			} else {
+				err = a.DeleteInterfaceData(t.Context(), Domain)
+			}
+			wantDownloads := 0
+			if op == "update" {
+				wantDownloads = 1
+			}
+			if err != nil || r.downloads != wantDownloads || r.verified == nil || !slices.Equal(r.calls[r.callsAtVerify:], []string{"save"}) {
+				t.Fatal(err, r.calls)
+			}
 		})
+	}
+}
+
+func TestSaveFailureReportsExistingBackup(t *testing.T) {
+	a, r, _, _ := serviceSetup(t, "domain")
+	r.saveErr = ErrMutationRejected
+	err := a.UpdateService(t.Context())
+	exe, _ := a.Backups.Executable()
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), "backup", "*.config"))
+	if !errors.Is(err, r.saveErr) || len(files) != 1 || !strings.Contains(err.Error(), files[0]) || r.downloads != 1 || !slices.Equal(r.calls[r.callsAtVerify:], []string{"save"}) {
+		t.Fatal(err, files, r.downloads, r.calls)
+	}
+	if b, e := os.ReadFile(files[0]); e != nil || string(b) != original {
+		t.Fatal("backup changed", e)
 	}
 }

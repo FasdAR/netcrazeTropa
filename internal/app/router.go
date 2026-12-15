@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/netip"
-	"time"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
@@ -27,13 +27,12 @@ type Expected struct {
 
 type OpenRouter func(settings.Router) (Router, error)
 
-// RecoveryRouter transfers original startup bytes. Running returns CLI text for comparison only.
-type RecoveryRouter interface {
+var ErrMutationRejected = errors.New("router rejected configuration change")
+var ErrSnapshotMismatch = errors.New("applied configuration differs")
+
+// BackupRouter downloads the original startup configuration before updateService.
+type BackupRouter interface {
 	Startup(context.Context) ([]byte, error)
-	Running(context.Context) ([]byte, error)
-	UploadStartup(context.Context, []byte) error
-	Uptime(context.Context) (time.Duration, error)
-	Reboot(context.Context) error
 }
 
 // Router is the part of the router API the workflows depend on.
@@ -47,5 +46,4 @@ type Router interface {
 	AddRoutes(context.Context, string, []netip.Prefix) error
 	VerifyLive(context.Context, string, Expected) error
 	Save(context.Context) error
-	VerifyStartup(context.Context, string, Expected) error
 }

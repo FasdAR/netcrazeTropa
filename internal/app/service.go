@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
@@ -223,25 +222,21 @@ func (a *App) UpdateService(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	recovery, ok := r.(RecoveryRouter)
+	source, ok := r.(BackupRouter)
 	if !ok {
 		return errors.New("router does not support full configuration backups")
 	}
-	file, rollbackAllowed, err := a.createBackup(ctx, cfg.Name, recovery)
+	file, err := a.createBackup(ctx, cfg.Name, source)
 	if err != nil {
 		return fmt.Errorf("router %s: backup failed; update not started: %w", cfg.Name, err)
 	}
-	if err = ctx.Err(); err != nil {
-		return err
+	if err = ctx.Err(); err == nil {
+		err = a.applyService(ctx, cfg, r, plan, oldDNS, oldRoutes)
 	}
-	err = a.applyService(ctx, cfg, r, plan, oldDNS, oldRoutes)
-	if err == nil {
-		return nil
+	if err != nil {
+		return fmt.Errorf("update failed (backup: %s): %w", file.Path, err)
 	}
-	if !rollbackAllowed {
-		return fmt.Errorf("update failed (backup: %s; automatic rollback disabled: original running-config unavailable): %w", file.Path, err)
-	}
-	return a.recoverUpdate(ctx, recovery, file, err)
+	return nil
 }
 
 func (a *App) applyService(ctx context.Context, cfg settings.Router, r Router, plan servicePlan, oldDNS []string, oldRoutes []netip.Prefix) error {
@@ -303,46 +298,7 @@ func (a *App) saveVerified(ctx context.Context, cfg settings.Router, r Router, w
 	if err := a.change(cfg, "Verifying applied configuration before save", func() error { return r.VerifyLive(ctx, cfg.InterfaceID, want) }); err != nil {
 		return err
 	}
-	if err := a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) }); err != nil {
-		return err
-	}
-	a.progress("Checking startup-config: %s/%s", cfg.Name, cfg.InterfaceID)
-	err := waitForStartup(ctx, r, cfg.InterfaceID, want)
-	if errors.Is(err, ErrStartupUnsupported) {
-		a.progress("Warning: startup-config export unsupported; save not verified")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("router %s/%s: save accepted but startup-config not verified: %w", cfg.Name, cfg.InterfaceID, err)
-	}
-	a.progress("Verified startup-config: %s/%s", cfg.Name, cfg.InterfaceID)
-	return nil
+	return a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) })
 }
 
 var ErrStartupUnsupported = errors.New("startup-config export unsupported")
-var ErrSnapshotMismatch = errors.New("saved configuration differs")
-
-func waitForStartup(ctx context.Context, r Router, iface string, want Expected) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
-	var last error
-	for {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(err, last)
-		}
-		// The retry timer can fire before the deadline callback at the same instant.
-		if !time.Now().Before(deadline) {
-			return errors.Join(context.DeadlineExceeded, last)
-		}
-		last = r.VerifyStartup(ctx, iface, want)
-		if !errors.Is(last, ErrSnapshotMismatch) {
-			return last
-		}
-		select {
-		case <-ctx.Done():
-			return errors.Join(ctx.Err(), last)
-		case <-time.After(time.Second):
-		}
-	}
-}
