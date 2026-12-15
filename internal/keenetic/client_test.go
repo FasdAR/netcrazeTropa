@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/FasdAR/netcrazeTropa/internal/app"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
 )
@@ -52,13 +54,19 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
+	if strings.HasPrefix(f.mode, "recovery") && f.serveRecovery(w, r) {
+		return
+	}
 	switch r.URL.Path {
 	case "/rci/show/version":
 		_, _ = fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
 	case "/rci/show/interface":
-		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
+		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1","interface-name":"VPN"},"other":{"id":"GigabitEthernet0"}}`)
 	case "/rci/object-group/fqdn":
 		groups := map[string]any{"manual": struct{}{}, "shared": struct{}{}, "other": struct{}{}, "unbound": struct{}{}}
+		if f.mode == "verify" {
+			groups["manual"] = json.RawMessage(`{"include":[{"address":"example.com"},{"address":"foo.org"}]}`)
+		}
 		if (f.mode != "dns-object-unchanged" && slices.Contains(f.requests, "no object-group fqdn manual")) ||
 			(f.mode == "dns-hidden-object" && slices.Contains(f.requests, "no dns-proxy route object-group manual Wireguard1")) {
 			delete(groups, "manual")
@@ -91,6 +99,15 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, cmd := range req {
 			f.requests = append(f.requests, cmd.Parse)
 			result := `{"parse":{"status":[{"status":"message","message":"operation completed"}]}}`
+			if cmd.Parse == "more startup-config" {
+				result = `{"parse":{"message":["! $$$ Agent: test","interface VPN","ip route 192.0.2.1 VPN auto","end"]}}`
+				if f.mode == "unsupported" {
+					result = `{"parse":{"status":[{"status":"error","message":"Unknown command."}]}}`
+				}
+				if f.mode == "export-denied" {
+					w.WriteHeader(403)
+				}
+			}
 			if f.mode == "command-error" {
 				result = `{"parse":{"status":[{"status":"error","code":"test","message":"` + testCookie + `"}]}}`
 			}
@@ -154,7 +171,7 @@ func TestRouterChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpClient.GetClient().Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		if mode == "transport-error" && request.Method == http.MethodPost && request.URL.Path == "/rci/" {
+		if (mode == "transport-error" || mode == "recovery-lost") && request.Method == http.MethodPost && request.URL.Path == "/rci/" {
 			fixture.requests = append(fixture.requests, "mutation attempted")
 			return nil, errors.New("response lost after attempted mutation")
 		}
@@ -187,7 +204,37 @@ func TestRouterChild(t *testing.T) {
 	if info.Name != "Keenetic Test" || info.NDMS != "5.1.2" || !slices.Equal(info.InterfaceIDs, []string{"GigabitEthernet0", "Wireguard1"}) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
+	if strings.HasPrefix(mode, "recovery") {
+		testRecovery(t, r.(app.RecoveryRouter), mode)
+		return
+	}
 	switch mode {
+	case "startup", "unsupported", "export-denied":
+		err = r.VerifyStartup(t.Context(), "Wireguard1", app.Expected{Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}})
+		if mode != "startup" {
+			if err == nil || errors.Is(err, app.ErrStartupUnsupported) != (mode == "unsupported") {
+				t.Fatal(err)
+			}
+			return
+		}
+	case "verify":
+		want := app.Expected{Groups: []app.DomainGroup{{Name: "manual", Domains: []string{"foo.org", "example.com"}}, {Name: "shared"}}, Routes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("192.0.2.1/32")}}
+		check := func(ok bool) {
+			t.Helper()
+			if err := r.VerifyLive(t.Context(), "Wireguard1", want); (err == nil) != ok {
+				t.Fatalf("ok=%v err=%v", ok, err)
+			}
+		}
+		check(true)
+		want.Groups[0].Domains[0] = "wrong.org"
+		check(false)
+		want.Groups[0].Domains[0] = "foo.org"
+		want.Groups[1].Name = "other"
+		check(false)
+		want.Groups = nil
+		check(true)
+		want.Routes[0] = netip.MustParsePrefix("198.51.101.0/24")
+		check(false)
 	case "dns", "dns-hidden-object", "dns-object-unchanged", "dns-unchanged", "command-error", "transport-error":
 		err = r.DeleteDNS(t.Context(), "Wireguard1", []string{"manual", "shared", "other"})
 		if mode == "command-error" || mode == "transport-error" {
@@ -217,6 +264,14 @@ func TestRouterChild(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartupRequest(t *testing.T) {
+	for _, mode := range []string{"startup", "unsupported", "export-denied"} {
+		runRouterCase(t, mode)
+	}
+}
+
+func TestVerifyLive(t *testing.T) { runRouterCase(t, "verify") }
 
 func TestInfoAuthenticated(t *testing.T) {
 	f := runRouterCase(t, "info")

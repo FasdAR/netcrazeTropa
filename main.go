@@ -9,8 +9,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/backup"
 	"github.com/FasdAR/netcrazeTropa/internal/catalog"
 	"github.com/FasdAR/netcrazeTropa/internal/cli"
 	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
@@ -34,8 +36,9 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, open app.Ope
 		return fmt.Errorf("locate user config: %w", err)
 	}
 	a := &app.App{
-		State: settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
-		Open:  open, Progress: errOut, Catalog: userCatalog{executable: os.Executable},
+		Backups: backup.Store{Executable: os.Executable, Now: time.Now},
+		State:   settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
+		Open:    open, Progress: errOut, Catalog: userCatalog{executable: os.Executable},
 	}
 	cmd := cli.NewRoot(a, out, errOut)
 	cmd.SetArgs(args)

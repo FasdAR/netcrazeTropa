@@ -78,7 +78,7 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 			continue
 		}
 		if b.InterfaceID == iface {
-			return fmt.Errorf("DNS group %q is still bound to %s", b.Name, iface)
+			return fmt.Errorf("%w: DNS group %q is still bound to %s", app.ErrSnapshotMismatch, b.Name, iface)
 		}
 		if b.InterfaceID != "" {
 			other[b.Name] = true
@@ -107,7 +107,7 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 	}
 	for _, b := range bindings {
 		if dropped[b.Name] {
-			return fmt.Errorf("DNS group %q still exists after deletion", b.Name)
+			return fmt.Errorf("%w: DNS group %q still exists after deletion", app.ErrSnapshotMismatch, b.Name)
 		}
 	}
 	return nil

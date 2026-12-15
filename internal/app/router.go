@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/netip"
+	"time"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
@@ -18,7 +19,22 @@ type DomainGroup struct {
 	Domains []string
 }
 
+// Expected scopes verification: nil skips a kind, an empty slice checks deletion.
+type Expected struct {
+	Groups []DomainGroup
+	Routes []netip.Prefix
+}
+
 type OpenRouter func(settings.Router) (Router, error)
+
+// RecoveryRouter transfers full, unmodified configuration files for updateService.
+type RecoveryRouter interface {
+	Startup(context.Context) ([]byte, error)
+	Running(context.Context) ([]byte, error)
+	UploadStartup(context.Context, []byte) error
+	Uptime(context.Context) (time.Duration, error)
+	Reboot(context.Context) error
+}
 
 // Router is the part of the router API the workflows depend on.
 type Router interface {
@@ -29,5 +45,7 @@ type Router interface {
 	StaticRoutes(context.Context, string) ([]netip.Prefix, error)
 	DeleteRoutes(context.Context, string, []netip.Prefix) error
 	AddRoutes(context.Context, string, []netip.Prefix) error
+	VerifyLive(context.Context, string, Expected) error
 	Save(context.Context) error
+	VerifyStartup(context.Context, string, Expected) error
 }

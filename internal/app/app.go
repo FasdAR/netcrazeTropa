@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/FasdAR/netcrazeTropa/internal/backup"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
@@ -20,6 +21,7 @@ type App struct {
 	Open     OpenRouter
 	Progress io.Writer
 	Catalog  Catalog
+	Backups  backup.Store
 }
 
 func (a *App) progress(format string, args ...any) {

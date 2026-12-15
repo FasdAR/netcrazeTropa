@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/FasdAR/netcrazeTropa/internal/app"
+
 	models "github.com/noksa/gokeenapi/pkg/gokeenrestapimodels"
 )
 
@@ -100,7 +102,7 @@ func (c *client) DeleteRoutes(ctx context.Context, iface string, prefixes []neti
 	}
 	for _, row := range remaining {
 		if wanted[row.prefix] {
-			return fmt.Errorf("static route %s is still configured on %s", row.prefix, iface)
+			return fmt.Errorf("%w: static route %s is still configured on %s", app.ErrSnapshotMismatch, row.prefix, iface)
 		}
 	}
 	return nil

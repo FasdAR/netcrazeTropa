@@ -29,7 +29,7 @@ var connection struct {
 	closed  bool
 }
 
-type client struct{ name, interfaceID string }
+type client struct{ name, interfaceID, alias string }
 
 type silentLogger struct{}
 
@@ -48,7 +48,7 @@ func Open(cfg settings.Router) (app.Router, error) {
 		if *connection.cfg != cfg {
 			return nil, errors.New("a different router is already configured for this process")
 		}
-		return &client{cfg.Name, cfg.InterfaceID}, nil
+		return &client{name: cfg.Name, interfaceID: cfg.InterfaceID}, nil
 	}
 	dir, err := os.MkdirTemp("", "tropa-router-")
 	if err != nil {
@@ -68,7 +68,7 @@ func Open(cfg settings.Router) (app.Router, error) {
 	httpClient.SetResponseBodyLimit(8 << 20)
 	connection.cfg = &cfg
 	connection.tempDir = dir
-	return &client{cfg.Name, cfg.InterfaceID}, nil
+	return &client{name: cfg.Name, interfaceID: cfg.InterfaceID}, nil
 }
 
 // Close removes the library's private temporary session cache at process exit.
@@ -119,7 +119,11 @@ func (c *client) Info(ctx context.Context) (app.RouterInfo, error) {
 	if ndms == "" {
 		return app.RouterInfo{}, errors.New("router did not report an NDMS version")
 	}
-	rows, err := get[map[string]models.RciShowInterface](ctx, "/rci/show/interface")
+	type iface struct {
+		models.RciShowInterface
+		Alias string `json:"interface-name"`
+	}
+	rows, err := get[map[string]iface](ctx, "/rci/show/interface")
 	if err != nil {
 		return app.RouterInfo{}, err
 	}
@@ -127,6 +131,9 @@ func (c *client) Info(ctx context.Context) (app.RouterInfo, error) {
 	for _, row := range rows {
 		if row.Id == "" {
 			return app.RouterInfo{}, errors.New("router returned an interface without an ID")
+		}
+		if row.Id == c.interfaceID {
+			c.alias = row.Alias
 		}
 		ids = append(ids, row.Id)
 	}
@@ -152,6 +159,14 @@ func execute(ctx context.Context, commands []string) error {
 			requests[i] = models.ParseRequest{Parse: command}
 		}
 		results, err := gokeenrestapi.Common.ExecutePostParseContext(ctx, requests...)
+		// gokeenapi returns the parsed statuses alongside its error for a rejected batch.
+		for _, result := range results {
+			for _, st := range result.Parse.Status {
+				if strings.EqualFold(strings.TrimSpace(st.Status), gokeenrestapi.StatusError) {
+					return app.ErrMutationRejected
+				}
+			}
+		}
 		if err != nil {
 			return safeError(ctx, "execute RCI command batch", err)
 		}
@@ -167,9 +182,6 @@ func execute(ctx context.Context, commands []string) error {
 				// gokeenapi handles explicit router errors; reject malformed statuses.
 				if strings.TrimSpace(status.Status) == "" {
 					return errors.New("empty RCI command status")
-				}
-				if strings.EqualFold(strings.TrimSpace(status.Status), gokeenrestapi.StatusError) {
-					return errors.New("router reported an RCI command error")
 				}
 			}
 		}

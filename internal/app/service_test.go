@@ -37,6 +37,12 @@ func (c *serviceCatalog) Lookup(service string, kind Kind) ([]string, error) {
 
 type serviceRouter struct {
 	infoRouter
+	recoveryFixture
+	verified          *Expected
+	verifyErr         error
+	saveErr           error
+	startup           func(context.Context, Expected) error
+	callsAtVerify     int
 	bindings          []DNSBinding
 	routes            []netip.Prefix
 	calls, deletedDNS []string
@@ -80,11 +86,21 @@ func (r *serviceRouter) AddRoutes(_ context.Context, iface string, routes []neti
 	r.batchSizes = append(r.batchSizes, len(routes))
 	return nil
 }
-func (r *serviceRouter) Save(context.Context) error { r.calls = append(r.calls, "save"); return nil }
+func (r *serviceRouter) Save(context.Context) error {
+	r.calls = append(r.calls, "save")
+	return r.saveErr
+}
+func (r *serviceRouter) VerifyStartup(ctx context.Context, iface string, want Expected) error {
+	if r.startup != nil {
+		return r.startup(ctx, want)
+	}
+	return nil
+}
 
 func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCatalog, *int) {
 	t.Helper()
 	a, path, _ := setup(t)
+	a.Backups.Executable = func() (string, error) { return filepath.Join(filepath.Dir(path), "tropa"), nil }
 	if kinds != "" {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "services.yaml"), []byte("services: {youtube: ["+kinds+"]}\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -105,6 +121,35 @@ func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCat
 	}
 	a.Catalog = c
 	return a, r, c, &opens
+}
+
+func (r *serviceRouter) VerifyLive(_ context.Context, iface string, want Expected) error {
+	if iface != "Wireguard1" {
+		return errors.New("wrong scope")
+	}
+	r.verified = &want
+	r.callsAtVerify = len(r.calls)
+	return r.verifyErr
+}
+
+func TestSaveOrder(t *testing.T) {
+	a, r, _, _ := serviceSetup(t, "domain, cidr")
+	r.verifyErr = errors.New("mismatch")
+	if err := a.UpdateService(t.Context()); !errors.Is(err, r.verifyErr) || slices.Contains(r.calls, "save") {
+		t.Fatalf("err=%v calls=%v", err, r.calls)
+	}
+	if r.verified == nil || len(r.verified.Groups) == 0 || len(r.verified.Routes) == 0 || r.callsAtVerify != 4 {
+		t.Fatal("wrong verification plan or order")
+	}
+	for _, kind := range []Kind{Domain, CIDR} {
+		a, r, _, _ = serviceSetup(t, "domain, cidr")
+		if err := a.DeleteInterfaceData(t.Context(), kind); err != nil {
+			t.Fatal(err)
+		}
+		if r.verified == nil || (r.verified.Groups != nil) != (kind == Domain) || (r.verified.Routes != nil) != (kind == CIDR) || len(r.verified.Groups)+len(r.verified.Routes) != 0 || r.callsAtVerify != 1 {
+			t.Fatal("wrong deletion scope")
+		}
+	}
 }
 
 func TestUpdateServiceOrderAndScope(t *testing.T) {

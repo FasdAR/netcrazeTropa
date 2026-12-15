@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
@@ -243,6 +245,25 @@ func (a *App) UpdateService(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	recovery, ok := r.(RecoveryRouter)
+	if !ok {
+		return errors.New("router does not support full configuration backups")
+	}
+	file, err := a.createBackup(ctx, cfg.Name, recovery)
+	if err != nil {
+		return fmt.Errorf("router %s: backup failed; update not started: %w", cfg.Name, err)
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	err = a.applyService(ctx, cfg, r, plan, oldDNS, oldRoutes)
+	if err == nil {
+		return nil
+	}
+	return a.recoverUpdate(ctx, recovery, file, err)
+}
+
+func (a *App) applyService(ctx context.Context, cfg settings.Router, r Router, plan servicePlan, oldDNS []string, oldRoutes []netip.Prefix) error {
 	if err := a.deleteDNS(ctx, cfg, r, oldDNS); err != nil {
 		return err
 	}
@@ -259,7 +280,7 @@ func (a *App) UpdateService(ctx context.Context) error {
 			return err
 		}
 	}
-	return a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) })
+	return a.saveVerified(ctx, cfg, r, Expected{Groups: plan.groups, Routes: plan.routes})
 }
 
 func (a *App) DeleteInterfaceData(ctx context.Context, kind Kind) error {
@@ -274,7 +295,9 @@ func (a *App) DeleteInterfaceData(ctx context.Context, kind Kind) error {
 	if err != nil {
 		return err
 	}
+	var want Expected
 	if kind == Domain {
+		want.Groups = []DomainGroup{}
 		names, err := a.existingDNS(ctx, cfg, r, nil)
 		if err != nil || len(names) == 0 {
 			return err
@@ -283,6 +306,7 @@ func (a *App) DeleteInterfaceData(ctx context.Context, kind Kind) error {
 			return err
 		}
 	} else {
+		want.Routes = []netip.Prefix{}
 		routes, err := a.existingRoutes(ctx, cfg, r)
 		if err != nil || len(routes) == 0 {
 			return err
@@ -291,5 +315,53 @@ func (a *App) DeleteInterfaceData(ctx context.Context, kind Kind) error {
 			return err
 		}
 	}
-	return a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) })
+	return a.saveVerified(ctx, cfg, r, want)
+}
+
+func (a *App) saveVerified(ctx context.Context, cfg settings.Router, r Router, want Expected) error {
+	if err := a.change(cfg, "Verifying applied configuration before save", func() error { return r.VerifyLive(ctx, cfg.InterfaceID, want) }); err != nil {
+		return err
+	}
+	if err := a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) }); err != nil {
+		return err
+	}
+	a.progress("Checking startup-config: %s/%s", cfg.Name, cfg.InterfaceID)
+	err := waitForStartup(ctx, r, cfg.InterfaceID, want)
+	if errors.Is(err, ErrStartupUnsupported) {
+		a.progress("Warning: startup-config export unsupported; save not verified")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("router %s/%s: save accepted but startup-config not verified: %w", cfg.Name, cfg.InterfaceID, err)
+	}
+	a.progress("Verified startup-config: %s/%s", cfg.Name, cfg.InterfaceID)
+	return nil
+}
+
+var ErrStartupUnsupported = errors.New("startup-config export unsupported")
+var ErrSnapshotMismatch = errors.New("saved configuration differs")
+
+func waitForStartup(ctx context.Context, r Router, iface string, want Expected) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	var last error
+	for {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, last)
+		}
+		// The retry timer can fire before the deadline callback at the same instant.
+		if !time.Now().Before(deadline) {
+			return errors.Join(context.DeadlineExceeded, last)
+		}
+		last = r.VerifyStartup(ctx, iface, want)
+		if !errors.Is(last, ErrSnapshotMismatch) {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), last)
+		case <-time.After(time.Second):
+		}
+	}
 }
