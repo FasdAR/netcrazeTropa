@@ -73,7 +73,6 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 	if err != nil {
 		return fmt.Errorf("verify DNS bindings after deletion: %w", err)
 	}
-	unbound := map[string]bool{}
 	for _, b := range bindings {
 		if !seen[b.Name] {
 			continue
@@ -81,16 +80,16 @@ func (c *client) DeleteDNS(ctx context.Context, iface string, names []string) er
 		if b.InterfaceID == iface {
 			return fmt.Errorf("DNS group %q is still bound to %s", b.Name, iface)
 		}
-		if b.InterfaceID == "" {
-			unbound[b.Name] = true
-		} else {
+		if b.InterfaceID != "" {
 			other[b.Name] = true
 		}
 	}
+	// Use the original target bindings: an unlinked object may no longer
+	// be listed by RCI, but still needs an explicit deletion command.
 	var drop []string
 	dropped := map[string]bool{}
 	for _, name := range names {
-		if !unbound[name] || other[name] || dropped[name] {
+		if !seen[name] || other[name] || dropped[name] {
 			continue
 		}
 		drop = append(drop, "no object-group fqdn "+name)

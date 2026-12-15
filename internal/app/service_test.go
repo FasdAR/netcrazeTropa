@@ -18,6 +18,7 @@ import (
 type serviceCatalog struct {
 	records        map[Kind][]string
 	emptyService   string
+	domainLists    map[string][]string
 	err            error
 	syncs, lookups int
 }
@@ -27,6 +28,9 @@ func (c *serviceCatalog) Lookup(service string, kind Kind) ([]string, error) {
 	c.lookups++
 	if service == c.emptyService {
 		return nil, c.err
+	}
+	if kind == Domain && c.domainLists != nil {
+		return c.domainLists[service], c.err
 	}
 	return c.records[kind], c.err
 }
@@ -151,6 +155,35 @@ func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 	}
 	if len(r.addedDNS) != 1 || r.addedDNS[0].Name != "tropa_youtube_1" || !slices.Equal(r.calls, []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}) {
 		t.Fatalf("unexpected uploads or calls: %v, %v", r.addedDNS, r.calls)
+	}
+}
+
+func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "domain")
+	s, err := a.State.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+	if err := os.WriteFile(path, []byte("services: {x: [domain], grok: [domain], youtube: [domain]}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.domainLists = map[string][]string{
+		"x":       {"WWW.X.AI.", "x.ai", "www.example.com", "api.x.ai"},
+		"grok":    {"x.ai", "example.com", "www.grok.com"},
+		"youtube": {"www.x.ai"},
+	}
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []DomainGroup{
+		{Name: "tropa_x_1", Domains: []string{"api.x.ai", "example.com", "x.ai"}},
+		{Name: "tropa_grok_1", Domains: []string{"grok.com"}},
+	}
+	if !slices.EqualFunc(r.addedDNS, want, func(a, b DomainGroup) bool {
+		return a.Name == b.Name && slices.Equal(a.Domains, b.Domains)
+	}) {
+		t.Fatalf("got groups %v, want %v", r.addedDNS, want)
 	}
 }
 

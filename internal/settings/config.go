@@ -100,20 +100,35 @@ func LoadRouter(path, name string) (Router, error) {
 	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Update: selected.Update, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
 }
 
-func LoadServices(path string) (map[string][]string, error) {
+type Service struct {
+	Name  string
+	Kinds []string
+}
+
+// LoadServices keeps the order of the YAML mapping for domain deduplication.
+func LoadServices(path string) ([]Service, error) {
 	var cfg struct {
-		Services map[string][]string `yaml:"services"`
+		Services yaml.Node `yaml:"services"`
 	}
 	if err := readYAML(path, &cfg); err != nil {
 		return nil, err
 	}
-	if len(cfg.Services) == 0 {
-		return nil, errors.New("services list is empty")
+	if cfg.Services.Kind != yaml.MappingNode || len(cfg.Services.Content) == 0 {
+		return nil, errors.New("services must be a non-empty mapping")
 	}
-	for name, kinds := range cfg.Services {
-		if !identifier.MatchString(name) || len(kinds) == 0 {
+	var services []Service
+	names := make(map[string]bool)
+	for i := 0; i < len(cfg.Services.Content); i += 2 {
+		key, value := cfg.Services.Content[i], cfg.Services.Content[i+1]
+		name := key.Value
+		var kinds []string
+		if key.ShortTag() != "!!str" || !identifier.MatchString(name) || value.Decode(&kinds) != nil || len(kinds) == 0 {
 			return nil, errors.New("each service requires a valid name and at least one type")
 		}
+		if names[name] {
+			return nil, fmt.Errorf("duplicate service %q", name)
+		}
+		names[name] = true
 		seen := map[string]bool{}
 		for _, kind := range kinds {
 			if kind != "domain" && kind != "cidr" {
@@ -124,6 +139,7 @@ func LoadServices(path string) (map[string][]string, error) {
 			}
 			seen[kind] = true
 		}
+		services = append(services, Service{Name: name, Kinds: kinds})
 	}
-	return cfg.Services, nil
+	return services, nil
 }

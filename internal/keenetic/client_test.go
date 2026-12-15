@@ -59,7 +59,8 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1"},"other":{"id":"GigabitEthernet0"}}`)
 	case "/rci/object-group/fqdn":
 		groups := map[string]any{"manual": struct{}{}, "shared": struct{}{}, "other": struct{}{}, "unbound": struct{}{}}
-		if slices.Contains(f.requests, "no object-group fqdn manual") {
+		if (f.mode != "dns-object-unchanged" && slices.Contains(f.requests, "no object-group fqdn manual")) ||
+			(f.mode == "dns-hidden-object" && slices.Contains(f.requests, "no dns-proxy route object-group manual Wireguard1")) {
 			delete(groups, "manual")
 		}
 		_ = json.NewEncoder(w).Encode(groups)
@@ -187,7 +188,7 @@ func TestRouterChild(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	switch mode {
-	case "dns", "dns-unchanged", "command-error", "transport-error":
+	case "dns", "dns-hidden-object", "dns-object-unchanged", "dns-unchanged", "command-error", "transport-error":
 		err = r.DeleteDNS(t.Context(), "Wireguard1", []string{"manual", "shared", "other"})
 		if mode == "command-error" || mode == "transport-error" {
 			if err == nil {
@@ -225,10 +226,14 @@ func TestInfoAuthenticated(t *testing.T) {
 }
 func TestAuthenticationErrorDoesNotLeakCredentials(t *testing.T) { runRouterCase(t, "auth-error") }
 func TestDNSDeletesTargetBindingButKeepsSharedObject(t *testing.T) {
-	f := runRouterCase(t, "dns")
-	want := []string{"no dns-proxy route object-group manual Wireguard1", "no dns-proxy route object-group shared Wireguard1", "no object-group fqdn manual"}
-	if !slices.Equal(f.Requests, want) {
-		t.Fatalf("commands %v", f.Requests)
+	for _, mode := range []string{"dns", "dns-hidden-object", "dns-object-unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			f := runRouterCase(t, mode)
+			want := []string{"no dns-proxy route object-group manual Wireguard1", "no dns-proxy route object-group shared Wireguard1", "no object-group fqdn manual"}
+			if !slices.Equal(f.Requests, want) {
+				t.Fatalf("commands %v", f.Requests)
+			}
+		})
 	}
 }
 func TestStaticRoutesOnlySelectedInterface(t *testing.T) {

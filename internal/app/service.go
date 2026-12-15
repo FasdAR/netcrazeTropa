@@ -51,8 +51,10 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 	}
 	var plan servicePlan
 	seenRoutes := map[netip.Prefix]bool{}
-	for _, name := range slices.Sorted(maps.Keys(services)) {
-		for _, kind := range services[name] {
+	seenDomains := map[string]bool{}
+	for _, service := range services {
+		name := service.Name
+		for _, kind := range service.Kinds {
 			if err := ctx.Err(); err != nil {
 				return servicePlan{}, err
 			}
@@ -77,6 +79,13 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 					a.progress("Warning: service %s (%s): no usable domains, skipped", name, kind)
 					continue
 				}
+				domains = slices.DeleteFunc(domains, func(domain string) bool {
+					if seenDomains[domain] {
+						return true
+					}
+					seenDomains[domain] = true
+					return false
+				})
 				n := 1
 				for chunk := range slices.Chunk(domains, domainsPerGroup) {
 					plan.groups = append(plan.groups, DomainGroup{Name: fmt.Sprintf("tropa_%s_%d", name, n), Domains: chunk})
@@ -105,6 +114,7 @@ func normalizeDomains(values []string) (domains []string, singleLabel, unsupport
 nextDomain:
 	for _, value := range values {
 		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
+		domain = strings.TrimPrefix(domain, "www.")
 		if len(domain) > 253 {
 			unsupported++
 			continue
