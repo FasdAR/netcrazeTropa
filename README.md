@@ -1,6 +1,6 @@
 # Tropa
 
-CLI для обновления доменных групп и статических IPv4-маршрутов на существующем VPN-интерфейсе Netcraze/Keenetic. Данные сервисов загружает [Cedra](https://github.com/FasdAR/cedra); REST-вызовы выполняются через заменяемый адаптер [gokeenapi](https://github.com/noksa/gokeenapi).
+Tropa обновляет доменные группы и статические IPv4-маршруты на существующем VPN-интерфейсе роутера Netcraze или Keenetic. Утилита работает из командной строки. Данные о сервисах загружает [Cedra](https://github.com/FasdAR/cedra). Для REST-запросов Tropa использует адаптер [gokeenapi](https://github.com/noksa/gokeenapi), который можно заменить.
 
 ## Сборка и настройка
 
