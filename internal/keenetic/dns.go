@@ -133,7 +133,7 @@ func (c *client) AddDNS(ctx context.Context, iface string, groups []app.DomainGr
 		names[group.Name] = true
 		objects = append(objects, "object-group fqdn "+group.Name)
 		for _, domain := range group.Domains {
-			// The app validates FQDN syntax; the adapter also blocks unsafe command arguments.
+			// Catalog validation does not replace checking router command arguments.
 			if !token.MatchString(domain) || !strings.Contains(domain, ".") {
 				return fmt.Errorf("invalid FQDN argument")
 			}

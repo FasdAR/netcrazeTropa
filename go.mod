@@ -28,7 +28,7 @@ require (
 )
 
 require (
-	github.com/FasdAR/cedra v0.0.1
+	github.com/FasdAR/cedra v0.0.2
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/noksa/gokeenapi v1.7.2
 	github.com/spf13/pflag v1.0.10 // indirect

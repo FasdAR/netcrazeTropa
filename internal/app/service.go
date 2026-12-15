@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +24,14 @@ const (
 
 type Catalog interface {
 	Sync(context.Context) error
-	Lookup(string, Kind) ([]string, error)
+	// Lookup returns one result per service, in input order.
+	Lookup(services []string, kind Kind) ([]LookupResult, error)
 }
 
-var domainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+type LookupResult struct {
+	Service string
+	Values  []string
+}
 
 type servicePlan struct {
 	groups []DomainGroup
@@ -51,53 +54,55 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 	if err != nil {
 		return servicePlan{}, err
 	}
+	queries := make(map[Kind][]string, 2)
+	for _, service := range services {
+		for _, kind := range service.Kinds {
+			queries[Kind(kind)] = append(queries[Kind(kind)], service.Name)
+		}
+	}
 	var plan servicePlan
 	seenRoutes := map[netip.Prefix]bool{}
 	seenDomains := map[string]bool{}
-	for _, service := range services {
-		name := service.Name
-		for _, kind := range service.Kinds {
+	for _, kind := range []Kind{Domain, CIDR} {
+		names := queries[kind]
+		if len(names) == 0 {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return servicePlan{}, err
+		}
+		results, err := a.Catalog.Lookup(names, kind)
+		if err != nil {
+			return servicePlan{}, fmt.Errorf("lookup %s for %v: %w", kind, names, err)
+		}
+		for _, result := range results {
 			if err := ctx.Err(); err != nil {
 				return servicePlan{}, err
 			}
-			list, err := a.Catalog.Lookup(name, Kind(kind))
-			if err != nil {
-				return servicePlan{}, fmt.Errorf("service %s (%s): %w", name, kind, err)
-			}
-			if len(list) == 0 {
-				a.progress("Warning: service %s (%s): no data, skipped", name, kind)
+			if len(result.Values) == 0 {
+				a.progress("Warning: service %s (%s): no data, skipped", result.Service, kind)
 				continue
 			}
-			switch Kind(kind) {
+			switch kind {
 			case Domain:
-				domains, singleLabel, unsupported := normalizeDomains(list)
-				if singleLabel > 0 {
-					a.progress("Warning: service %s: skipped %d single-label domain rule(s)", name, singleLabel)
-				}
-				if unsupported > 0 {
-					a.progress("Warning: service %s: skipped %d unsupported domain rule(s)", name, unsupported)
-				}
-				if len(domains) == 0 {
-					a.progress("Warning: service %s (%s): no usable domains, skipped", name, kind)
-					continue
-				}
-				domains = slices.DeleteFunc(domains, func(domain string) bool {
-					if seenDomains[domain] {
-						return true
+				domains := make([]string, 0, len(result.Values))
+				for _, domain := range result.Values {
+					if domain == "" || seenDomains[domain] {
+						continue
 					}
 					seenDomains[domain] = true
-					return false
-				})
+					domains = append(domains, domain)
+				}
 				n := 1
 				for chunk := range slices.Chunk(domains, domainsPerGroup) {
-					plan.groups = append(plan.groups, DomainGroup{Name: fmt.Sprintf("tropa_%s_%d", name, n), Domains: chunk})
+					plan.groups = append(plan.groups, DomainGroup{Name: fmt.Sprintf("tropa_%s_%d", result.Service, n), Domains: chunk})
 					n++
 				}
 			case CIDR:
-				for _, value := range list {
+				for _, value := range result.Values {
 					prefix, err := netip.ParsePrefix(strings.TrimSpace(value))
 					if err != nil || !prefix.Addr().Is4() {
-						return servicePlan{}, fmt.Errorf("service %s: invalid IPv4 CIDR %q", name, value)
+						return servicePlan{}, fmt.Errorf("service %s: invalid IPv4 CIDR %q", result.Service, value)
 					}
 					prefix = prefix.Masked()
 					if !seenRoutes[prefix] {
@@ -109,33 +114,6 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 		}
 	}
 	return plan, nil
-}
-
-func normalizeDomains(values []string) (domains []string, singleLabel, unsupported int) {
-	seen := make(map[string]bool, len(values))
-nextDomain:
-	for _, value := range values {
-		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
-		domain = strings.TrimPrefix(domain, "www.")
-		if len(domain) > 253 {
-			unsupported++
-			continue
-		}
-		labels := strings.Split(domain, ".")
-		for _, label := range labels {
-			if !domainLabel.MatchString(label) {
-				unsupported++
-				continue nextDomain
-			}
-		}
-		if len(labels) == 1 {
-			// Cedra can return suffix rules like bbc for the whole .bbc zone.
-			singleLabel++
-			continue
-		}
-		seen[domain] = true
-	}
-	return slices.Sorted(maps.Keys(seen)), singleLabel, unsupported
 }
 
 func (a *App) verifiedRouter(ctx context.Context, cfg settings.Router) (Router, error) {

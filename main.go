@@ -64,10 +64,10 @@ func (u userCatalog) Sync(ctx context.Context) error {
 	}
 	return c.Sync(ctx)
 }
-func (u userCatalog) Lookup(service string, kind app.Kind) ([]string, error) {
+func (u userCatalog) Lookup(services []string, kind app.Kind) ([]app.LookupResult, error) {
 	c, err := u.open()
 	if err != nil {
 		return nil, err
 	}
-	return c.Lookup(service, kind)
+	return c.Lookup(services, kind)
 }
