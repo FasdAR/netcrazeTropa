@@ -27,7 +27,7 @@ func (s snapshots) Sync(ctx context.Context) error {
 	return client.Sync(ctx)
 }
 
-func (s snapshots) Lookup(service string, kind app.Kind) ([]string, error) {
+func (s snapshots) Lookup(services []string, kind app.Kind) ([]app.LookupResult, error) {
 	var dataKind cedra.DataKind
 	switch kind {
 	case app.Domain:
@@ -41,5 +41,13 @@ func (s snapshots) Lookup(service string, kind app.Kind) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.Lookup(service, dataKind, cedra.SourceAll)
+	results, err := client.Lookup(services, dataKind, cedra.SourceAll)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]app.LookupResult, 0, len(results))
+	for _, result := range results {
+		out = append(out, app.LookupResult{Service: result.Service, Values: result.Values})
+	}
+	return out, nil
 }

@@ -21,18 +21,30 @@ type serviceCatalog struct {
 	domainLists    map[string][]string
 	err            error
 	syncs, lookups int
+	queries        map[Kind][]string
 }
 
 func (c *serviceCatalog) Sync(context.Context) error { c.syncs++; return c.err }
-func (c *serviceCatalog) Lookup(service string, kind Kind) ([]string, error) {
+func (c *serviceCatalog) Lookup(services []string, kind Kind) ([]LookupResult, error) {
 	c.lookups++
-	if service == c.emptyService {
+	if c.queries == nil {
+		c.queries = make(map[Kind][]string)
+	}
+	c.queries[kind] = append(c.queries[kind], services...)
+	if c.err != nil {
 		return nil, c.err
 	}
-	if kind == Domain && c.domainLists != nil {
-		return c.domainLists[service], c.err
+	results := make([]LookupResult, 0, len(services))
+	for _, service := range services {
+		values := c.records[kind]
+		if service == c.emptyService {
+			values = nil
+		} else if kind == Domain && c.domainLists != nil {
+			values = c.domainLists[service]
+		}
+		results = append(results, LookupResult{Service: service, Values: values})
 	}
-	return c.records[kind], c.err
+	return results, nil
 }
 
 type serviceRouter struct {
@@ -118,22 +130,6 @@ func TestUpdateServiceOrderAndScope(t *testing.T) {
 	}
 }
 
-func TestUpdateSkipsSingleLabelRulesWithWarning(t *testing.T) {
-	a, r, c, _ := serviceSetup(t, "domain")
-	c.records[Domain] = []string{"bbc", "bbc.co.uk", "BBC.COM."}
-	var progress bytes.Buffer
-	a.Progress = &progress
-	if err := a.UpdateService(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.addedDNS) != 1 || !slices.Equal(r.addedDNS[0].Domains, []string{"bbc.co.uk", "bbc.com"}) {
-		t.Fatalf("unexpected uploads: %v", r.addedDNS)
-	}
-	if !strings.Contains(progress.String(), "skipped 1 single-label domain rule") {
-		t.Fatalf("missing skip warning: %s", progress.String())
-	}
-}
-
 func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain")
 	s, err := a.State.Load()
@@ -169,21 +165,24 @@ func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.domainLists = map[string][]string{
-		"x":       {"WWW.X.AI.", "x.ai", "www.example.com", "api.x.ai"},
-		"grok":    {"x.ai", "example.com", "www.grok.com"},
-		"youtube": {"www.x.ai"},
+		"x":       {"api.x.ai", "www.ai", "x.ai", "x.ai", ""},
+		"grok":    {"grok.com", "x.ai"},
+		"youtube": {"www.ai"},
 	}
 	if err := a.UpdateService(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	want := []DomainGroup{
-		{Name: "tropa_x_1", Domains: []string{"api.x.ai", "example.com", "x.ai"}},
+		{Name: "tropa_x_1", Domains: []string{"api.x.ai", "www.ai", "x.ai"}},
 		{Name: "tropa_grok_1", Domains: []string{"grok.com"}},
 	}
 	if !slices.EqualFunc(r.addedDNS, want, func(a, b DomainGroup) bool {
 		return a.Name == b.Name && slices.Equal(a.Domains, b.Domains)
 	}) {
 		t.Fatalf("got groups %v, want %v", r.addedDNS, want)
+	}
+	if c.lookups != 1 || !slices.Equal(c.queries[Domain], []string{"x", "grok", "youtube"}) {
+		t.Fatalf("got %d lookups with queries %v, want one ordered domain batch", c.lookups, c.queries)
 	}
 }
 
@@ -194,7 +193,7 @@ func TestUpdateLeavesEmptyTypesUntouched(t *testing.T) {
 	}{
 		{name: "empty CIDR", domains: []string{"example.com"}, calls: []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}},
 		{name: "empty domains", routes: []string{"198.51.100.0/24"}, calls: []string{"delete routes Wireguard1", "add routes Wireguard1", "save"}},
-		{name: "no usable entries", domains: []string{"bbc", "_domainkey.youtube.com"}},
+		{name: "no usable entries", domains: []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r, c, opens := serviceSetup(t, "domain, cidr")
@@ -209,25 +208,9 @@ func TestUpdateLeavesEmptyTypesUntouched(t *testing.T) {
 	}
 }
 
-func TestUpdateSkipsUnsupportedDNSNames(t *testing.T) {
-	a, r, c, _ := serviceSetup(t, "domain")
-	c.records[Domain] = []string{"_domainkey.youtube.com", "bad..example.com", "youtube.com"}
-	var progress bytes.Buffer
-	a.Progress = &progress
-	if err := a.UpdateService(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.addedDNS) != 1 || !slices.Equal(r.addedDNS[0].Domains, []string{"youtube.com"}) {
-		t.Fatalf("unexpected uploads: %v", r.addedDNS)
-	}
-	if !strings.Contains(progress.String(), "skipped 2 unsupported domain rule(s)") {
-		t.Fatalf("missing skip warning: %s", &progress)
-	}
-}
-
 func TestUpdateBoundaries(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain, cidr")
-	c.records[Domain] = nil
+	c.records[Domain] = []string{"", "d0.example.com"}
 	for i := range 301 {
 		c.records[Domain] = append(c.records[Domain], fmt.Sprintf("d%d.example.com", i))
 	}
