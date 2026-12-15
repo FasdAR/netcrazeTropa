@@ -27,7 +27,7 @@ type Expected struct {
 
 type OpenRouter func(settings.Router) (Router, error)
 
-// RecoveryRouter transfers full, unmodified configuration files for updateService.
+// RecoveryRouter transfers original startup bytes. Running returns CLI text for comparison only.
 type RecoveryRouter interface {
 	Startup(context.Context) ([]byte, error)
 	Running(context.Context) ([]byte, error)

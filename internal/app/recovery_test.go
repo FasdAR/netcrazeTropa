@@ -17,6 +17,7 @@ const changed = "! $$$ Agent: test\r\n! $$$ Model: Giga\r\ninterface Wireguard1\
 
 type recoveryFixture struct {
 	mode                                string
+	cancelLive                          context.CancelFunc
 	downloads, uploads, reboots, probes int
 }
 
@@ -31,6 +32,13 @@ func (r *serviceRouter) Startup(context.Context) ([]byte, error) {
 	return []byte(original), nil
 }
 func (r *serviceRouter) Running(context.Context) ([]byte, error) {
+	if r.cancelLive != nil {
+		r.cancelLive()
+		return nil, errors.New("read interrupted")
+	}
+	if r.mode == "unavailable" && len(r.calls) == 0 {
+		return nil, errors.New("private router message")
+	}
 	if r.mode == "unsaved" || len(r.calls) > 0 && r.reboots == 0 && r.mode != "unchanged" {
 		return []byte(changed), nil
 	}
@@ -59,6 +67,39 @@ func (r *serviceRouter) Uptime(context.Context) (time.Duration, error) {
 		return 0, errors.New("offline")
 	}
 	return 3 * time.Second, nil
+}
+
+func TestBackupGateUnavailable(t *testing.T) {
+	a, r, _, _ := serviceSetup(t, "domain, cidr")
+	r.mode = "unavailable"
+	var log bytes.Buffer
+	a.Progress = &log
+	checked := false
+	r.startup = func(context.Context, Expected) error { checked = true; return nil }
+	if err := a.UpdateService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !checked || r.verified == nil || !strings.Contains(log.String(), "unsaved") || !strings.Contains(log.String(), "automatic rollback disabled") || strings.Contains(log.String(), "private") {
+		t.Fatal(log.String(), r.calls)
+	}
+	exe, _ := a.Backups.Executable()
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), "backup", "*.config"))
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	if b, err := os.ReadFile(files[0]); err != nil || string(b) != original {
+		t.Fatal("wrong backup", err)
+	}
+}
+
+func TestBackupGateCancelled(t *testing.T) {
+	a, r, _, _ := serviceSetup(t, "domain")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.cancelLive = cancel
+	if err := a.UpdateService(ctx); !errors.Is(err, context.Canceled) || len(r.calls) != 0 {
+		t.Fatal(err, r.calls)
+	}
 }
 
 func TestBackupGate(t *testing.T) {
@@ -98,7 +139,7 @@ func TestBackupGate(t *testing.T) {
 }
 
 func TestRollback(t *testing.T) {
-	for _, mode := range []string{"mismatch", "partial", "unchanged", "stale", "read-error", "unsupported", "offline", "tamper", "upload", "readback", "lost", "old", "after"} {
+	for _, mode := range []string{"unavailable", "mismatch", "partial", "unchanged", "stale", "read-error", "unsupported", "offline", "tamper", "upload", "readback", "lost", "old", "after"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a, r, _, _ := serviceSetup(t, "domain")
@@ -107,7 +148,7 @@ func TestRollback(t *testing.T) {
 				a.Progress = &log
 				cause := ErrSnapshotMismatch
 				switch mode {
-				case "partial", "unchanged":
+				case "unavailable", "partial", "unchanged":
 					cause = ErrMutationRejected
 					r.saveErr = cause
 				case "stale":
@@ -145,7 +186,7 @@ func TestRollback(t *testing.T) {
 				}
 				uploads, reboots := 1, 1
 				switch mode {
-				case "read-error", "tamper", "offline", "unchanged":
+				case "unavailable", "read-error", "tamper", "offline", "unchanged":
 					uploads, reboots = 0, 0
 				case "upload", "readback":
 					reboots = 0

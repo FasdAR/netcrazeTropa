@@ -227,7 +227,7 @@ func (a *App) UpdateService(ctx context.Context) error {
 	if !ok {
 		return errors.New("router does not support full configuration backups")
 	}
-	file, err := a.createBackup(ctx, cfg.Name, recovery)
+	file, rollbackAllowed, err := a.createBackup(ctx, cfg.Name, recovery)
 	if err != nil {
 		return fmt.Errorf("router %s: backup failed; update not started: %w", cfg.Name, err)
 	}
@@ -237,6 +237,9 @@ func (a *App) UpdateService(ctx context.Context) error {
 	err = a.applyService(ctx, cfg, r, plan, oldDNS, oldRoutes)
 	if err == nil {
 		return nil
+	}
+	if !rollbackAllowed {
+		return fmt.Errorf("update failed (backup: %s; automatic rollback disabled: original running-config unavailable): %w", file.Path, err)
 	}
 	return a.recoverUpdate(ctx, recovery, file, err)
 }

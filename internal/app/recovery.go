@@ -27,26 +27,36 @@ func configBody(data []byte) []byte {
 	return bytes.Trim(text, "\n")
 }
 
-func (a *App) createBackup(ctx context.Context, name string, r RecoveryRouter) (backup.File, error) {
+// The boolean permits automatic rollback only when the original live state was verified.
+func (a *App) createBackup(ctx context.Context, name string, r RecoveryRouter) (backup.File, bool, error) {
 	a.progress("Creating configuration backup: %s", name)
 	saved, err := r.Startup(ctx)
 	if err != nil {
-		return backup.File{}, err
-	}
-	live, err := r.Running(ctx)
-	if err != nil {
-		return backup.File{}, err
+		return backup.File{}, false, err
 	}
 	body := configBody(saved)
-	if len(body) == 0 || !bytes.Equal(body, configBody(live)) {
-		return backup.File{}, errors.New("running-config differs from startup-config; check unsaved changes")
+	if len(body) == 0 {
+		return backup.File{}, false, errors.New("empty startup-config")
+	}
+	live, liveErr := r.Running(ctx)
+	if err := ctx.Err(); err != nil {
+		return backup.File{}, false, err
+	}
+	liveBody := configBody(live)
+	verified := liveErr == nil && len(liveBody) > 0
+	if verified && !bytes.Equal(body, liveBody) {
+		return backup.File{}, false, errors.New("running-config differs from startup-config; check unsaved changes")
 	}
 	file, err := a.Backups.Save(name, saved)
 	if err != nil {
-		return backup.File{}, err
+		return backup.File{}, false, err
 	}
 	a.progress("Backup saved: %s", file.Path)
-	return file, nil
+	if !verified {
+		a.progress("Warning: running-config unavailable; unsaved changes may be persisted and are not in the backup")
+		a.progress("Warning: automatic rollback disabled for this update")
+	}
+	return file, verified, nil
 }
 
 func (a *App) recoverUpdate(ctx context.Context, r RecoveryRouter, file backup.File, cause error) error {
