@@ -54,7 +54,8 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
-	if strings.HasPrefix(f.mode, "recovery") && f.serveRecovery(w, r) {
+	if r.URL.Path == "/ci/startup-config.txt" {
+		f.serveBackup(w, r)
 		return
 	}
 	switch r.URL.Path {
@@ -99,15 +100,6 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, cmd := range req {
 			f.requests = append(f.requests, cmd.Parse)
 			result := `{"parse":{"status":[{"status":"message","message":"operation completed"}]}}`
-			if cmd.Parse == "more startup-config" {
-				result = `{"parse":{"message":["! $$$ Agent: test","interface VPN","ip route 192.0.2.1 VPN auto","end"]}}`
-				if f.mode == "unsupported" {
-					result = `{"parse":{"status":[{"status":"error","message":"Unknown command."}]}}`
-				}
-				if f.mode == "export-denied" {
-					w.WriteHeader(403)
-				}
-			}
 			if f.mode == "command-error" {
 				result = `{"parse":{"status":[{"status":"error","code":"test","message":"` + testCookie + `"}]}}`
 			}
@@ -158,7 +150,7 @@ func TestRouterChild(t *testing.T) {
 	}
 	fixture := &routerFixture{mode: mode}
 	url := "http://router.test"
-	if strings.HasPrefix(mode, "recovery") && mode != "recovery-http" {
+	if strings.HasPrefix(mode, "backup") && mode != "backup-http" {
 		url = "https://router.test"
 	}
 	r, err := Open(settings.Router{URL: url, Name: "home", Login: "operator", Password: testPassword, InterfaceID: "Wireguard1"})
@@ -175,7 +167,7 @@ func TestRouterChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpClient.GetClient().Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		if (mode == "transport-error" || mode == "recovery-lost") && request.Method == http.MethodPost && request.URL.Path == "/rci/" {
+		if mode == "transport-error" && request.Method == http.MethodPost && request.URL.Path == "/rci/" {
 			fixture.requests = append(fixture.requests, "mutation attempted")
 			return nil, errors.New("response lost after attempted mutation")
 		}
@@ -208,19 +200,11 @@ func TestRouterChild(t *testing.T) {
 	if info.Name != "Keenetic Test" || info.NDMS != "5.1.2" || !slices.Equal(info.InterfaceIDs, []string{"GigabitEthernet0", "Wireguard1"}) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
-	if strings.HasPrefix(mode, "recovery") {
-		testRecovery(t, r.(*client), mode)
+	if strings.HasPrefix(mode, "backup") {
+		testBackup(t, r.(app.BackupRouter), mode)
 		return
 	}
 	switch mode {
-	case "startup", "unsupported", "export-denied":
-		err = r.(*client).VerifyStartup(t.Context(), "Wireguard1", app.Expected{Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}})
-		if mode != "startup" {
-			if err == nil || errors.Is(err, app.ErrStartupUnsupported) != (mode == "unsupported") {
-				t.Fatal(err)
-			}
-			return
-		}
 	case "verify":
 		want := app.Expected{Groups: []app.DomainGroup{{Name: "manual", Domains: []string{"foo.org", "example.com"}}, {Name: "shared"}}, Routes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("192.0.2.1/32")}}
 		check := func(ok bool) {
@@ -266,12 +250,6 @@ func TestRouterChild(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestStartupRequest(t *testing.T) {
-	for _, mode := range []string{"startup", "unsupported", "export-denied"} {
-		runRouterCase(t, mode)
 	}
 }
 

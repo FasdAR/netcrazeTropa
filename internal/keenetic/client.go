@@ -29,7 +29,7 @@ var connection struct {
 	closed  bool
 }
 
-type client struct{ name, interfaceID, alias string }
+type client struct{ name, interfaceID string }
 
 type silentLogger struct{}
 
@@ -131,9 +131,6 @@ func (c *client) Info(ctx context.Context) (app.RouterInfo, error) {
 	for _, row := range rows {
 		if row.Id == "" {
 			return app.RouterInfo{}, errors.New("router returned an interface without an ID")
-		}
-		if row.Id == c.interfaceID {
-			c.alias = row.Alias
 		}
 		ids = append(ids, row.Id)
 	}

@@ -300,5 +300,3 @@ func (a *App) saveVerified(ctx context.Context, cfg settings.Router, r Router, w
 	}
 	return a.change(cfg, "Saving configuration", func() error { return r.Save(ctx) })
 }
-
-var ErrStartupUnsupported = errors.New("startup-config export unsupported")
