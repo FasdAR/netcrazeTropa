@@ -19,6 +19,7 @@ type serviceCatalog struct {
 	records        map[Kind][]string
 	emptyService   string
 	domainLists    map[string][]string
+	cidrLists      map[string][]string
 	err            error
 	syncs, lookups int
 	queries        map[Kind][]string
@@ -41,6 +42,8 @@ func (c *serviceCatalog) Lookup(services []string, kind Kind) ([]LookupResult, e
 			values = nil
 		} else if kind == Domain && c.domainLists != nil {
 			values = c.domainLists[service]
+		} else if kind == CIDR && c.cidrLists != nil {
+			values = c.cidrLists[service]
 		}
 		results = append(results, LookupResult{Service: service, Values: values})
 	}
@@ -222,6 +225,48 @@ func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 	}
 	if c.lookups != 1 || !slices.Equal(c.queries[Domain], []string{"x", "grok", "youtube"}) {
 		t.Fatalf("got %d lookups with queries %v, want one ordered domain batch", c.lookups, c.queries)
+	}
+}
+
+func TestUpdateSkipsCoveredRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second []string
+		want   []netip.Prefix
+	}{
+		{
+			name:   "keep neighbors and drop covered routes in either order",
+			second: []string{"192.168.3.0/24", "192.168.3.55/32", "192.168.3.7/24", "192.168.5.128/25"},
+			want: []netip.Prefix{
+				netip.MustParsePrefix("192.168.5.0/25"),
+				netip.MustParsePrefix("192.168.3.0/24"),
+				netip.MustParsePrefix("192.168.5.128/25"),
+			},
+		},
+		{
+			name:   "explicit default covers all IPv4",
+			second: []string{"0.0.0.0/0"},
+			want:   []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, c, _ := serviceSetup(t, "")
+			s, err := a.State.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+			if err := os.WriteFile(path, []byte("services: {a: [cidr], b: [cidr]}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c.cidrLists = map[string][]string{"a": {"192.168.3.0/26", "192.168.5.0/25"}, "b": tc.second}
+			if err := a.UpdateService(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if r.verified == nil || !slices.Equal(r.verified.Routes, tc.want) {
+				t.Fatalf("verified %v, want routes %v", r.verified, tc.want)
+			}
+		})
 	}
 }
 

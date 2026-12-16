@@ -114,6 +114,15 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 			}
 		}
 	}
+	// A covering route may appear in a later service. Never synthesize a wider route.
+	plan.routes = slices.DeleteFunc(plan.routes, func(prefix netip.Prefix) bool {
+		for bits := prefix.Bits() - 1; bits >= 0; bits-- {
+			if seenRoutes[netip.PrefixFrom(prefix.Addr(), bits).Masked()] {
+				return true
+			}
+		}
+		return false
+	})
 	return plan, nil
 }
 
