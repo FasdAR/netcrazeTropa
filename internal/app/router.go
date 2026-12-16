@@ -30,7 +30,7 @@ type OpenRouter func(settings.Router) (Router, error)
 var ErrMutationRejected = errors.New("router rejected configuration change")
 var ErrSnapshotMismatch = errors.New("applied configuration differs")
 
-// BackupRouter downloads the original startup configuration before updateService.
+// BackupRouter downloads the saved startup configuration for backup and updateService.
 type BackupRouter interface {
 	Startup(context.Context) ([]byte, error)
 }

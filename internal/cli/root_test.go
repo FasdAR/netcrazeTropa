@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/netip"
 	"os"
@@ -31,14 +32,15 @@ func (deleteRouter) Info(context.Context) (app.RouterInfo, error) {
 func (deleteRouter) DNSBindings(context.Context) ([]app.DNSBinding, error)        { return nil, nil }
 func (deleteRouter) StaticRoutes(context.Context, string) ([]netip.Prefix, error) { return nil, nil }
 
-func TestDeleteFlags(t *testing.T) {
-	dir := t.TempDir()
+func activeRouterState(t *testing.T, dir string) settings.StateFile {
+	t.Helper()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(`routers:
   - name: home
     url: https://router.example
     login: user
     password: secret
+    update: false
     vpn: {interfaceId: Wireguard1, services-path: missing.yaml}
 `), 0600); err != nil {
 		t.Fatal(err)
@@ -47,6 +49,79 @@ func TestDeleteFlags(t *testing.T) {
 	if err := state.Save(settings.Selection{ConfigPath: path, RouterName: "home"}); err != nil {
 		t.Fatal(err)
 	}
+	return state
+}
+
+type backupRouter struct {
+	app.Router
+	downloads int
+	err       error
+}
+
+func (r *backupRouter) Startup(context.Context) ([]byte, error) {
+	r.downloads++
+	return []byte("private-config\r\n"), r.err
+}
+
+func TestBackupCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		args             []string
+		downloadErr      error
+		unsupported      bool
+		wantErr          string
+		opens, downloads int
+	}{
+		{name: "disabled updates without catalog", opens: 1, downloads: 1},
+		{name: "download failure", downloadErr: errors.New("offline"), wantErr: "offline", opens: 1, downloads: 1},
+		{name: "unsupported", unsupported: true, wantErr: "does not support", opens: 1},
+		{name: "extra argument", args: []string{"extra"}, wantErr: "extra"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var out bytes.Buffer
+			r := &backupRouter{err: tc.downloadErr}
+			opens := 0
+			a := &app.App{State: activeRouterState(t, dir), Progress: &out, Open: func(settings.Router) (app.Router, error) {
+				opens++
+				if tc.unsupported {
+					return deleteRouter{}, nil
+				}
+				return r, nil
+			}}
+			a.Backups.Executable = func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+			cmd := NewRoot(a, &out, &out)
+			cmd.SetArgs(append([]string{"backup"}, tc.args...))
+			err := cmd.Execute()
+			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("got %v, want error %q", err, tc.wantErr)
+			}
+			if opens != tc.opens || r.downloads != tc.downloads || strings.Contains(out.String(), "private-config") {
+				t.Fatalf("opens=%d downloads=%d output=%q", opens, r.downloads, out.String())
+			}
+			files, globErr := filepath.Glob(filepath.Join(dir, "backup", "*"))
+			if globErr != nil {
+				t.Fatal(globErr)
+			}
+			if err != nil {
+				if len(files) != 0 || strings.Contains(out.String(), "Backup saved") {
+					t.Fatal("reported or wrote backup on failure")
+				}
+				return
+			}
+			if len(files) != 1 || !strings.Contains(out.String(), files[0]) {
+				t.Fatalf("files=%v output=%q", files, out.String())
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil || string(data) != "private-config\r\n" {
+				t.Fatalf("incorrect backup: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeleteFlags(t *testing.T) {
+	state := activeRouterState(t, t.TempDir())
 	for _, tc := range []struct {
 		name  string
 		args  []string

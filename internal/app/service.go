@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -233,11 +232,7 @@ func (a *App) UpdateService(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	source, ok := r.(BackupRouter)
-	if !ok {
-		return errors.New("router does not support full configuration backups")
-	}
-	file, err := a.createBackup(ctx, cfg.Name, source)
+	file, err := a.createBackup(ctx, cfg.Name, r)
 	if err != nil {
 		return fmt.Errorf("router %s: backup failed; update not started: %w", cfg.Name, err)
 	}
