@@ -204,16 +204,16 @@ func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.domainLists = map[string][]string{
-		"x":       {"api.x.ai", "www.ai", "x.ai", "x.ai", ""},
-		"grok":    {"grok.com", "x.ai"},
-		"youtube": {"www.ai"},
+		"x":       {"api.X.ai", "www.ai", "x.ai", "x.ai", "", "rr2.sn-4g5ednsz.googlevideo.com", "co.uk"},
+		"grok":    {"grok.com", "cdn.x.ai", "api.example.co.uk", "example.co.uk"},
+		"youtube": {"googlevideo.com"},
 	}
 	if err := a.UpdateService(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	want := []DomainGroup{
-		{Name: "tropa_x_1", Domains: []string{"api.x.ai", "www.ai", "x.ai"}},
-		{Name: "tropa_grok_1", Domains: []string{"grok.com"}},
+		{Name: "tropa_x_1", Domains: []string{"x.ai", "www.ai", "googlevideo.com"}},
+		{Name: "tropa_grok_1", Domains: []string{"grok.com", "example.co.uk"}},
 	}
 	if !slices.EqualFunc(r.addedDNS, want, func(a, b DomainGroup) bool {
 		return a.Name == b.Name && slices.Equal(a.Domains, b.Domains)
@@ -249,9 +249,9 @@ func TestUpdateLeavesEmptyTypesUntouched(t *testing.T) {
 
 func TestUpdateBoundaries(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain, cidr")
-	c.records[Domain] = []string{"", "d0.example.com"}
+	c.records[Domain] = []string{"", "d0.com", "api.d0.com"}
 	for i := range 301 {
-		c.records[Domain] = append(c.records[Domain], fmt.Sprintf("d%d.example.com", i))
+		c.records[Domain] = append(c.records[Domain], fmt.Sprintf("d%d.com", i))
 	}
 	c.records[CIDR] = nil
 	for i := range 1025 {

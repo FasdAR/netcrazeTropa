@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
+	"golang.org/x/net/publicsuffix"
 )
 
 type Kind string
@@ -85,8 +86,9 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 			switch kind {
 			case Domain:
 				domains := make([]string, 0, len(result.Values))
-				for _, domain := range result.Values {
-					if domain == "" || seenDomains[domain] {
+				for _, value := range result.Values {
+					domain, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(value))
+					if err != nil || seenDomains[domain] {
 						continue
 					}
 					seenDomains[domain] = true
