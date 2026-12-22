@@ -8,10 +8,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const DetailErrorFlag = "detailError"
+
 func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "tropa", Short: "Manage VPN service routing on Netcraze/Keenetic", SilenceUsage: true, SilenceErrors: true, CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true}}
 	root.SetOut(out)
 	root.SetErr(errOut)
+	root.PersistentFlags().Bool(DetailErrorFlag, false, "Show original errors, which may contain sensitive information")
 	root.AddCommand(newInit(a, out), &cobra.Command{Use: "info", Short: "Show active router and interfaces", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		info, err := a.Info(cmd.Context())
 		if err != nil {

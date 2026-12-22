@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -44,11 +45,11 @@ func readYAML(path string, value any) error {
 	d := yaml.NewDecoder(f)
 	d.KnownFields(true)
 	if err := d.Decode(value); err != nil {
-		return fmt.Errorf("invalid YAML in %q: check fields and value types", path)
+		return diagnostic.WithDetail(fmt.Errorf("invalid YAML in %q: check fields and value types", path), err)
 	}
 	var extra any
 	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("expected one YAML document in %q", path)
+		return diagnostic.WithDetail(fmt.Errorf("expected one YAML document in %q", path), err)
 	}
 	return nil
 }
