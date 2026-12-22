@@ -37,8 +37,28 @@ func (silentLogger) Errorf(string, ...any) {}
 func (silentLogger) Warnf(string, ...any)  {}
 func (silentLogger) Debugf(string, ...any) {}
 
+type tokenTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.Header.Set("X-NDMA-TKN", t.token)
+	resp, err := t.base.RoundTrip(r)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	// Stop before gokeenapi's 401 hook attempts password login and replays the request.
+	_ = resp.Body.Close()
+	return nil, errors.New("router rejected access token")
+}
+
 // Open binds the library to a single router for this invocation.
 func Open(cfg settings.Router) (app.Router, error) {
+	if cfg.Token != "" && !strings.HasPrefix(cfg.URL, "https://") {
+		return nil, errors.New("router token requires HTTPS")
+	}
 	connection.Lock()
 	defer connection.Unlock()
 	if connection.closed {
@@ -59,6 +79,10 @@ func Open(cfg settings.Router) (app.Router, error) {
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, safeError(context.Background(), "initialize REST session", err)
+	}
+	if cfg.Token != "" {
+		client := httpClient.GetClient()
+		client.Transport = tokenTransport{base: client.Transport, token: cfg.Token}
 	}
 	httpClient.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	httpClient.SetLogger(silentLogger{})

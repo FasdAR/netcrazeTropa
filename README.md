@@ -15,7 +15,12 @@ chmod 600 config.yaml
 
 `make build` создаёт `./bin/tropa`. Без Make: `go build -o ./bin/tropa .`.
 
-Заполните `url`, `login`, `password` и `vpn.interfaceId` в `config.yaml`. `vpn.services-path` отсчитывается от каталога `config.yaml`. Не публикуйте файл с паролем. Предпочтителен HTTPS с доверенным сертификатом; проверка TLS не отключается. Используйте HTTP только в доверенной локальной сети.
+Заполните `url` и `vpn.interfaceId` в `config.yaml`. Путь `vpn.services-path` отсчитывается от каталога `config.yaml`. Для каждого роутера выберите один способ входа:
+
+- **Логин и пароль:** заполните `login` и `password`. Предпочтителен HTTPS. Используйте HTTP только в доверенной локальной сети.
+- **[Токен Netcraze](https://support.netcraze.ru/4g/nc-1213/ru/145107-access-tokens.html):** замените обе строки `login` и `password` на `token: "YOUR_ROUTER_TOKEN"`. Обязателен HTTPS с доверенным сертификатом. В NDMS 5.2 и новее токен можно создать в разделе «Управление → Пользователи и доступ → Токены доступа».
+
+Не публикуйте файл с паролем или токеном. При отказе в доступе по токену Tropa не переходит на пароль. Перед `updateService` проверьте командой `backup`, что роутер разрешает скачивание конфигурации по токену. Без резервной копии обновление не начнётся.
 
 ```sh
 ./bin/tropa init ./config.yaml --router home
