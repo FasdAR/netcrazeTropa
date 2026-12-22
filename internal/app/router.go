@@ -35,6 +35,12 @@ type BackupRouter interface {
 	Startup(context.Context) ([]byte, error)
 }
 
+// AWGRouter previews and prepares updates without writing to the router.
+type AWGRouter interface {
+	DiffAWG(context.Context, string, string) (string, error)
+	PrepareAWG(context.Context, string, string) (func(context.Context) error, error)
+}
+
 // Router is the part of the router API the workflows depend on.
 type Router interface {
 	Info(context.Context) (RouterInfo, error)

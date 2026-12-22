@@ -53,6 +53,18 @@ func readYAML(path string, value any) error {
 }
 
 func LoadRouter(path, name string) (Router, error) {
+	return loadRouter(path, name, "")
+}
+
+// LoadAWGRouter uses an explicit interface without requiring service routing settings.
+func LoadAWGRouter(path, name, interfaceID string) (Router, error) {
+	if !identifier.MatchString(interfaceID) {
+		return Router{}, errors.New("invalid --interface-id")
+	}
+	return loadRouter(path, name, interfaceID)
+}
+
+func loadRouter(path, name, interfaceID string) (Router, error) {
 	var cfg struct {
 		Routers []routerYAML `yaml:"routers"`
 	}
@@ -90,6 +102,10 @@ func LoadRouter(path, name string) (Router, error) {
 	} else if strings.TrimSpace(selected.Login) == "" || selected.Password == "" {
 		return Router{}, errors.New("router requires a token or both login and password")
 	}
+	router := Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, InterfaceID: interfaceID}
+	if interfaceID != "" {
+		return router, nil
+	}
 	if !identifier.MatchString(selected.VPN.InterfaceID) {
 		return Router{}, errors.New("invalid vpn.interfaceId")
 	}
@@ -104,7 +120,8 @@ func LoadRouter(path, name string) (Router, error) {
 	if err != nil {
 		return Router{}, err
 	}
-	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
+	router.InterfaceID, router.ServicesPath = selected.VPN.InterfaceID, services
+	return router, nil
 }
 
 type Service struct {

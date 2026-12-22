@@ -26,7 +26,7 @@ func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
 		&cobra.Command{Use: "backup", Short: "Download the active router's saved configuration without changing it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.Backup(cmd.Context()) }},
 		&cobra.Command{Use: "updateRepo", Short: "Refresh the local service catalog", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateRepo(cmd.Context()) }},
 		&cobra.Command{Use: "updateService", Short: "Replace the active VPN interface's service data", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateService(cmd.Context()) }},
-		newDelete(a),
+		newDelete(a), newUpdateAWG(a),
 	)
 	return root
 }
