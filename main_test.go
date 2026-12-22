@@ -46,6 +46,32 @@ func TestCatalogReadsCedraDirectoryBesideExecutable(t *testing.T) {
 	}
 }
 
+func TestDetailError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routers.yaml")
+	if err := os.WriteFile(path, []byte("routers:\n  - privateField: value\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"init", path, "--router", "home"}
+	for _, tc := range []struct {
+		args   []string
+		detail bool
+	}{
+		{append([]string{"--detailError"}, args...), true},
+		{append(args, "--detailError"), true},
+		{append(args, "--detailError=false"), false},
+		{args, false},
+	} {
+		var stderr bytes.Buffer
+		err := run(t.Context(), tc.args, io.Discard, &stderr, nil)
+		if err == nil || !strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "privateField") != tc.detail {
+			t.Fatalf("args %v: unexpected error: %v", tc.args, err)
+		}
+		if strings.Contains(stderr.String(), "sensitive information") != tc.detail {
+			t.Fatalf("args %v: unexpected warning: %q", tc.args, stderr.String())
+		}
+	}
+}
+
 func TestRouterSwitchAcrossInvocations(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

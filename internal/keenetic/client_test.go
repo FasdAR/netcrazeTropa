@@ -1,6 +1,7 @@
 package keenetic
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
 )
@@ -54,12 +56,20 @@ func (f *routerFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
+	f.serveAPI(w, r)
+}
+
+func (f *routerFixture) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/ci/startup-config.txt" {
 		f.serveBackup(w, r)
 		return
 	}
 	switch r.URL.Path {
 	case "/rci/show/version":
+		if f.mode == "bad-json" {
+			_, _ = fmt.Fprint(w, `{`)
+			return
+		}
 		_, _ = fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
 	case "/rci/show/interface":
 		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1","interface-name":"VPN"},"other":{"id":"GigabitEthernet0"}}`)
@@ -148,6 +158,10 @@ func TestRouterChild(t *testing.T) {
 	if mode == "" {
 		t.Skip("subprocess only")
 	}
+	if strings.HasPrefix(mode, "token-") {
+		testTokenChild(t, mode)
+		return
+	}
 	fixture := &routerFixture{mode: mode}
 	url := "http://router.test"
 	if strings.HasPrefix(mode, "backup") && mode != "backup-http" {
@@ -187,6 +201,12 @@ func TestRouterChild(t *testing.T) {
 		}
 	})
 	info, err := r.Info(t.Context())
+	if mode == "bad-json" {
+		if err == nil || !strings.Contains(diagnostic.Reveal(err).Error(), "unexpected end of JSON input") {
+			t.Fatalf("missing JSON detail: %v", err)
+		}
+		return
+	}
 	if mode == "auth-error" {
 		if err == nil {
 			t.Fatal("authenticated unexpectedly")
@@ -229,6 +249,16 @@ func TestRouterChild(t *testing.T) {
 			if err == nil {
 				t.Fatal("RCI status error ignored")
 			}
+			want := "response lost after attempted mutation"
+			if mode == "command-error" {
+				want = testCookie
+				if !errors.Is(err, app.ErrMutationRejected) {
+					t.Fatal("lost mutation rejection")
+				}
+			}
+			if strings.Contains(err.Error(), want) || !strings.Contains(diagnostic.Reveal(err).Error(), want) {
+				t.Fatal("expected original cause only in detailed output")
+			}
 			fmt.Fprintln(os.Stderr, err)
 			return
 		}
@@ -254,6 +284,82 @@ func TestRouterChild(t *testing.T) {
 }
 
 func TestVerifyLive(t *testing.T) { runRouterCase(t, "verify") }
+
+func TestMalformedJSONDetail(t *testing.T) { runRouterCase(t, "bad-json") }
+
+func TestTokenAuth(t *testing.T) {
+	if _, err := Open(settings.Router{URL: "http://router.test", Token: "example"}); err == nil {
+		t.Fatal("accepted token over HTTP")
+	}
+	got := runRouterCase(t, "token-ok").Requests
+	want := []string{"GET /rci/show/version", "GET /rci/show/interface", "POST /rci/", "GET /ci/startup-config.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}
+
+func TestTokenRejected(t *testing.T) {
+	for _, mode := range []string{"token-401", "token-redirect"} {
+		got := runRouterCase(t, mode).Requests
+		if !slices.Equal(got, []string{"GET /rci/show/version", "POST /rci/", "GET /ci/startup-config.txt"}) {
+			t.Fatal(mode, got)
+		}
+	}
+}
+
+func testTokenChild(t *testing.T, mode string) {
+	var mu sync.Mutex
+	var observed observation
+	var fixture routerFixture
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		observed.Requests = append(observed.Requests, r.Method+" "+r.URL.Path)
+		if r.Header.Get("X-NDMA-TKN") != "example" || r.Header.Get("Cookie") != "" {
+			t.Error("expected only token authentication")
+		}
+		switch mode {
+		case "token-401":
+			http.Error(w, "example", http.StatusUnauthorized)
+		case "token-redirect":
+			http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			fixture.serveAPI(w, r)
+		}
+	}))
+	defer srv.Close()
+	// Trust only this test server in the isolated child process.
+	t.Setenv("GODEBUG", "x509usefallbackroots=1")
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	x509.SetFallbackRoots(roots)
+	r, err := Open(settings.Router{URL: srv.URL, Token: "example", InterfaceID: "Wireguard1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = Close() }()
+	_, infoErr := r.Info(t.Context())
+	saveErr := r.Save(t.Context())
+	_, backupErr := r.(app.BackupRouter).Startup(t.Context())
+	for _, err := range []error{infoErr, saveErr, backupErr} {
+		if (err == nil) != (mode == "token-ok") || (err != nil && strings.Contains(err.Error(), "example")) {
+			t.Fatal("unexpected result or leaked token", mode)
+		}
+		if mode == "token-401" && (strings.Contains(err.Error(), "401") || !strings.Contains(diagnostic.Reveal(err).Error(), "401 Unauthorized")) {
+			t.Fatal("expected HTTP 401 only in detailed output")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	data, err := json.Marshal(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("TROPA_TEST_RESULT"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestInfoAuthenticated(t *testing.T) {
 	f := runRouterCase(t, "info")

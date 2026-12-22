@@ -15,6 +15,7 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/backup"
 	"github.com/FasdAR/netcrazeTropa/internal/catalog"
 	"github.com/FasdAR/netcrazeTropa/internal/cli"
+	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
@@ -42,7 +43,12 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, open app.Ope
 	}
 	cmd := cli.NewRoot(a, out, errOut)
 	cmd.SetArgs(args)
-	return cmd.ExecuteContext(ctx)
+	err = cmd.ExecuteContext(ctx)
+	if detail, _ := cmd.PersistentFlags().GetBool(cli.DetailErrorFlag); err != nil && detail {
+		_, _ = fmt.Fprintln(errOut, "WARNING: Detailed errors may contain sensitive information.")
+		return diagnostic.Reveal(err)
+	}
+	return err
 }
 
 // Catalog commands share snapshots in the cedra directory beside the binary.

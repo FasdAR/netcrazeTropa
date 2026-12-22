@@ -2,6 +2,8 @@ routers:
   - name: home
     update: true
     url: https://router.example.invalid
+    # Для входа по токену (только HTTPS) замените login и password на:
+    # token: "YOUR_ROUTER_TOKEN"
     login: YOUR_ROUTER_LOGIN
     password: YOUR_ROUTER_PASSWORD
     vpn:
