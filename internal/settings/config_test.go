@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -40,6 +41,27 @@ func TestServicesPathRelativeToConfig(t *testing.T) {
 	}
 	if r.ServicesPath != filepath.Join(filepath.Dir(path), "services.yaml") || r.InterfaceID != "Wireguard1" || !r.Update {
 		t.Fatalf("unexpected selected router: %s %s", r.ServicesPath, r.InterfaceID)
+	}
+}
+
+func TestRouterToken(t *testing.T) {
+	data := strings.Replace(sample, "login: operator\n    password: secret", "token: example", 1)
+	cfg, err := LoadRouter(configFile(t, data), "home")
+	if err != nil || cfg.Token != "example" || cfg.Login != "" || cfg.Password != "" {
+		t.Fatalf("expected token-only configuration: %v", err)
+	}
+	for name, invalid := range map[string]string{
+		"HTTP":     strings.Replace(data, "https:", "http:", 1),
+		"blank":    strings.Replace(data, "token: example", `token: "   "`, 1),
+		"login":    data + "    login: operator\n",
+		"password": data + "    password: secret\n",
+		"both":     sample + "    token: example\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadRouter(configFile(t, invalid), "home"); err == nil || strings.Contains(err.Error(), "example") {
+				t.Fatal("expected rejection without exposing credentials")
+			}
+		})
 	}
 }
 

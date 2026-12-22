@@ -16,9 +16,9 @@ import (
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 type Router struct {
-	Name, URL, Login, Password string
-	InterfaceID, ServicesPath  string
-	Update                     bool
+	Name, URL, Login, Password, Token string
+	InterfaceID, ServicesPath         string
+	Update                            bool
 }
 
 type routerYAML struct {
@@ -26,6 +26,7 @@ type routerYAML struct {
 	URL      string `yaml:"url"`
 	Login    string `yaml:"login"`
 	Password string `yaml:"password"`
+	Token    string `yaml:"token"`
 	Update   bool   `yaml:"update"`
 	VPN      struct {
 		InterfaceID  string `yaml:"interfaceId"`
@@ -80,8 +81,15 @@ func LoadRouter(path, name string) (Router, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return Router{}, errors.New("router URL must be an HTTP(S) URL without embedded credentials, query, or fragment")
 	}
-	if strings.TrimSpace(selected.Login) == "" || selected.Password == "" {
-		return Router{}, errors.New("router login and password are required")
+	if selected.Token != "" {
+		if selected.Login != "" || selected.Password != "" {
+			return Router{}, errors.New("router token cannot be combined with login or password")
+		}
+		if strings.TrimSpace(selected.Token) == "" || u.Scheme != "https" {
+			return Router{}, errors.New("router token must be non-blank and requires HTTPS")
+		}
+	} else if strings.TrimSpace(selected.Login) == "" || selected.Password == "" {
+		return Router{}, errors.New("router requires a token or both login and password")
 	}
 	if !identifier.MatchString(selected.VPN.InterfaceID) {
 		return Router{}, errors.New("invalid vpn.interfaceId")
@@ -97,7 +105,7 @@ func LoadRouter(path, name string) (Router, error) {
 	if err != nil {
 		return Router{}, err
 	}
-	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Update: selected.Update, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
+	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, Update: selected.Update, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
 }
 
 type Service struct {
