@@ -21,16 +21,18 @@ const awgPrivateFixture = "test-private-fixture-not-a-real-key"
 const awgFixture = "[Interface]\nPrivateKey = " + awgPrivateFixture + "\nAddress = 192.0.2.2/24\n[Peer]\nPublicKey = fixture-public-key\nAllowedIPs = 0.0.0.0/0\n"
 
 func TestAWGAdapter(t *testing.T) {
-	for _, mode := range []string{"preview", "apply", "malformed", "wrong-target", "missing-status", "rejected", "unknown-status", "wrong-scope"} {
+	for _, mode := range []string{"preview", "apply", "interpolation", "multiple-peers", "http-error", "non-wireguard", "malformed", "wrong-target", "missing-status", "rejected", "unknown-status", "wrong-scope"} {
 		t.Run(mode, func(t *testing.T) {
 			got := runRouterCase(t, "awg-"+mode)
 			var want []string
 			switch mode {
 			case "preview":
-				want = []string{"GET /rci/show/interface", "GET /rci/show/sc/interface/Wireguard7"}
-			case "wrong-scope":
+				want = []string{"GET /rci/show/interface", "GET /rci/show/interface", "GET /rci/show/sc/interface/Wireguard7"}
+			case "wrong-scope", "interpolation", "multiple-peers":
+			case "non-wireguard":
+				want = []string{"GET /rci/show/interface"}
 			default:
-				want = []string{"GET /rci/show/interface", "POST /rci/"}
+				want = []string{"GET /rci/show/interface", "GET /rci/show/interface", "POST /rci/"}
 			}
 			if !slices.Equal(got.Requests, want) {
 				t.Fatalf("requests=%v want %v", got.Requests, want)
@@ -66,7 +68,11 @@ func testAWGChild(t *testing.T, mode string) {
 			requests = append(requests, r.Method+" "+r.URL.Path)
 			switch r.Method + " " + r.URL.Path {
 			case "GET /rci/show/interface":
-				fmt.Fprint(w, `{"Wireguard7":{"id":"Wireguard7","type":"Wireguard"}}`)
+				kind := "Wireguard"
+				if mode == "awg-non-wireguard" {
+					kind = "Bridge"
+				}
+				fmt.Fprintf(w, `{"Wireguard7":{"id":"Wireguard7","type":%q}}`, kind)
 			case "GET /rci/show/sc/interface/Wireguard7":
 				fmt.Fprint(w, `{"ip":{"address":{"address":"192.0.2.1","mask":"255.255.255.0"}},"wireguard":{"peer":[]}}`)
 			case "POST /rci/":
@@ -101,6 +107,8 @@ func testAWGChild(t *testing.T, mode string) {
 					id = "Wireguard1"
 				case "awg-missing-status":
 					fmt.Fprint(w, `{"interface":{"Wireguard7":{"wireguard":{"import":{}}}}}`)
+				case "awg-http-error":
+					w.WriteHeader(http.StatusBadGateway)
 				case "awg-rejected":
 					status = "error"
 				case "awg-unknown-status":
@@ -132,7 +140,13 @@ func testAWGChild(t *testing.T, mode string) {
 		t.Fatal("adapter does not implement AWG")
 	}
 	path := filepath.Join(t.TempDir(), "vpn.conf")
-	if err := os.WriteFile(path, []byte(awgFixture), 0600); err != nil {
+	contents := awgFixture
+	if mode == "awg-interpolation" {
+		contents = strings.Replace(contents, "Address = 192.0.2.2/24", "Address = %(PrivateKey)s", 1)
+	} else if mode == "awg-multiple-peers" {
+		contents += "\n[Peer]\nPublicKey = fixture-second-peer\nAllowedIPs = 198.51.100.0/24\n"
+	}
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
@@ -142,6 +156,11 @@ func testAWGChild(t *testing.T, mode string) {
 		}
 		if _, err := awg.PrepareAWG(t.Context(), path, "Wireguard1"); err == nil {
 			t.Error("prepare accepted wrong scope")
+		}
+	case "awg-interpolation", "awg-multiple-peers", "awg-non-wireguard":
+		diff, err := awg.DiffAWG(t.Context(), path, "Wireguard7")
+		if err == nil || diff != "" || strings.Contains(err.Error(), awgPrivateFixture) {
+			t.Error("invalid preview must fail without a diff or secret")
 		}
 	case "awg-preview":
 		diff, err := awg.DiffAWG(t.Context(), path, "Wireguard7")
