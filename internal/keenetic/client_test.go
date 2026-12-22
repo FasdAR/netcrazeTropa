@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
 )
@@ -65,6 +66,10 @@ func (f *routerFixture) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/rci/show/version":
+		if f.mode == "bad-json" {
+			_, _ = fmt.Fprint(w, `{`)
+			return
+		}
 		_, _ = fmt.Fprint(w, `{"model":"Keenetic Test","ndm":{"exact":"5.1.2"}}`)
 	case "/rci/show/interface":
 		_, _ = fmt.Fprint(w, `{"alias":{"id":"Wireguard1","interface-name":"VPN"},"other":{"id":"GigabitEthernet0"}}`)
@@ -196,6 +201,12 @@ func TestRouterChild(t *testing.T) {
 		}
 	})
 	info, err := r.Info(t.Context())
+	if mode == "bad-json" {
+		if err == nil || !strings.Contains(diagnostic.Reveal(err).Error(), "unexpected end of JSON input") {
+			t.Fatalf("missing JSON detail: %v", err)
+		}
+		return
+	}
 	if mode == "auth-error" {
 		if err == nil {
 			t.Fatal("authenticated unexpectedly")
@@ -238,6 +249,16 @@ func TestRouterChild(t *testing.T) {
 			if err == nil {
 				t.Fatal("RCI status error ignored")
 			}
+			want := "response lost after attempted mutation"
+			if mode == "command-error" {
+				want = testCookie
+				if !errors.Is(err, app.ErrMutationRejected) {
+					t.Fatal("lost mutation rejection")
+				}
+			}
+			if strings.Contains(err.Error(), want) || !strings.Contains(diagnostic.Reveal(err).Error(), want) {
+				t.Fatal("expected original cause only in detailed output")
+			}
 			fmt.Fprintln(os.Stderr, err)
 			return
 		}
@@ -264,6 +285,8 @@ func TestRouterChild(t *testing.T) {
 
 func TestVerifyLive(t *testing.T) { runRouterCase(t, "verify") }
 
+func TestMalformedJSONDetail(t *testing.T) { runRouterCase(t, "bad-json") }
+
 func TestTokenAuth(t *testing.T) {
 	if _, err := Open(settings.Router{URL: "http://router.test", Token: "example"}); err == nil {
 		t.Fatal("accepted token over HTTP")
@@ -278,7 +301,7 @@ func TestTokenAuth(t *testing.T) {
 func TestTokenRejected(t *testing.T) {
 	for _, mode := range []string{"token-401", "token-redirect"} {
 		got := runRouterCase(t, mode).Requests
-		if !slices.Equal(got, []string{"POST /rci/", "GET /ci/startup-config.txt"}) {
+		if !slices.Equal(got, []string{"GET /rci/show/version", "POST /rci/", "GET /ci/startup-config.txt"}) {
 			t.Fatal(mode, got)
 		}
 	}
@@ -316,16 +339,15 @@ func testTokenChild(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = Close() }()
-	if mode == "token-ok" {
-		if _, err := r.Info(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	_, infoErr := r.Info(t.Context())
 	saveErr := r.Save(t.Context())
 	_, backupErr := r.(app.BackupRouter).Startup(t.Context())
-	for _, err := range []error{saveErr, backupErr} {
+	for _, err := range []error{infoErr, saveErr, backupErr} {
 		if (err == nil) != (mode == "token-ok") || (err != nil && strings.Contains(err.Error(), "example")) {
 			t.Fatal("unexpected result or leaked token", mode)
+		}
+		if mode == "token-401" && (strings.Contains(err.Error(), "401") || !strings.Contains(diagnostic.Reveal(err).Error(), "401 Unauthorized")) {
+			t.Fatal("expected HTTP 401 only in detailed output")
 		}
 	}
 	mu.Lock()

@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 	kc "github.com/noksa/gokeenapi/pkg/config"
 	"github.com/noksa/gokeenapi/pkg/gokeenrestapi"
@@ -51,7 +52,7 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	// Stop before gokeenapi's 401 hook attempts password login and replays the request.
 	_ = resp.Body.Close()
-	return nil, errors.New("router rejected access token")
+	return nil, fmt.Errorf("HTTP %s: router rejected access token", resp.Status)
 }
 
 // Open binds the library to a single router for this invocation.
@@ -109,14 +110,16 @@ func Close() error {
 }
 
 func safeError(ctx context.Context, stage string, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("%s: %w", stage, ctx.Err())
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%s: %w", stage, context.DeadlineExceeded)
-	}
 	// Library errors can include the response body or router-provided messages.
-	return fmt.Errorf("%s: router request failed (check connectivity, credentials and firmware)", stage)
+	safe := ctx.Err()
+	if safe == nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			safe = context.DeadlineExceeded
+		} else {
+			safe = errors.New("router request failed (check connectivity, credentials and firmware)")
+		}
+	}
+	return diagnostic.WithDetail(fmt.Errorf("%s: %w", stage, safe), err)
 }
 
 func get[T any](ctx context.Context, path string) (T, error) {
@@ -125,8 +128,8 @@ func get[T any](ctx context.Context, path string) (T, error) {
 	if err != nil {
 		return result, safeError(ctx, path, err)
 	}
-	if len(b) == 0 || strings.TrimSpace(string(b)) == "null" || json.Unmarshal(b, &result) != nil {
-		return result, fmt.Errorf("%s: unexpected RCI response", path)
+	if err := json.Unmarshal(b, &result); err != nil || strings.TrimSpace(string(b)) == "null" {
+		return result, diagnostic.WithDetail(fmt.Errorf("%s: unexpected RCI response", path), err)
 	}
 	return result, nil
 }
@@ -184,7 +187,7 @@ func execute(ctx context.Context, commands []string) error {
 		for _, result := range results {
 			for _, st := range result.Parse.Status {
 				if strings.EqualFold(strings.TrimSpace(st.Status), gokeenrestapi.StatusError) {
-					return app.ErrMutationRejected
+					return diagnostic.WithDetail(app.ErrMutationRejected, err)
 				}
 			}
 		}
