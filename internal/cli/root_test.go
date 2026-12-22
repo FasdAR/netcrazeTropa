@@ -40,7 +40,6 @@ func activeRouterState(t *testing.T, dir string) settings.StateFile {
     url: https://router.example
     login: user
     password: secret
-    update: false
     vpn: {interfaceId: Wireguard1, services-path: missing.yaml}
 `), 0600); err != nil {
 		t.Fatal(err)
@@ -72,7 +71,7 @@ func TestBackupCommand(t *testing.T) {
 		wantErr          string
 		opens, downloads int
 	}{
-		{name: "disabled updates without catalog", opens: 1, downloads: 1},
+		{name: "without catalog", opens: 1, downloads: 1},
 		{name: "download failure", downloadErr: errors.New("offline"), wantErr: "offline", opens: 1, downloads: 1},
 		{name: "unsupported", unsupported: true, wantErr: "does not support", opens: 1},
 		{name: "extra argument", args: []string{"extra"}, wantErr: "extra"},

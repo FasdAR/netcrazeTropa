@@ -13,7 +13,6 @@ import (
 
 const twoRouters = `routers:
   - name: home
-    update: true
     url: https://home.example
     login: operator
     password: secret

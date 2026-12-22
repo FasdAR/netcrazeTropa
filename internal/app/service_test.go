@@ -319,7 +319,7 @@ func TestUpdateRejectsForeignNameCollision(t *testing.T) {
 }
 
 func TestUpdateFailsBeforeAnyMutation(t *testing.T) {
-	for _, name := range []string{"missing snapshot", "invalid final CIDR", "absent interface", "disabled"} {
+	for _, name := range []string{"missing snapshot", "invalid final CIDR", "absent interface"} {
 		t.Run(name, func(t *testing.T) {
 			a, r, c, _ := serviceSetup(t, "domain, cidr")
 			switch name {
@@ -332,17 +332,9 @@ func TestUpdateFailsBeforeAnyMutation(t *testing.T) {
 				c.records[CIDR] = append(c.records[CIDR], "invalid")
 			case "absent interface":
 				r.info.InterfaceIDs = nil
-			case "disabled":
-				s, err := a.State.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(s.ConfigPath, []byte(strings.Replace(twoRouters, "update: true", "update: false", 1)), 0600); err != nil {
-					t.Fatal(err)
-				}
 			}
 			err := a.UpdateService(t.Context())
-			if (err == nil) != (name == "disabled") || len(r.calls) != 0 {
+			if err == nil || len(r.calls) != 0 {
 				t.Fatalf("err=%v calls=%v", err, r.calls)
 			}
 		})

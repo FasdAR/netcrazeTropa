@@ -19,7 +19,6 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 type Router struct {
 	Name, URL, Login, Password, Token string
 	InterfaceID, ServicesPath         string
-	Update                            bool
 }
 
 type routerYAML struct {
@@ -28,7 +27,6 @@ type routerYAML struct {
 	Login    string `yaml:"login"`
 	Password string `yaml:"password"`
 	Token    string `yaml:"token"`
-	Update   bool   `yaml:"update"`
 	VPN      struct {
 		InterfaceID  string `yaml:"interfaceId"`
 		ServicesPath string `yaml:"services-path"`
@@ -106,7 +104,7 @@ func LoadRouter(path, name string) (Router, error) {
 	if err != nil {
 		return Router{}, err
 	}
-	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, Update: selected.Update, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
+	return Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, InterfaceID: selected.VPN.InterfaceID, ServicesPath: services}, nil
 }
 
 type Service struct {

@@ -198,10 +198,6 @@ func (a *App) UpdateService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !cfg.Update {
-		a.progress("Updates disabled for router %s", cfg.Name)
-		return nil
-	}
 	a.progress("Reading service data: %s", cfg.Name)
 	plan, err := a.prepare(ctx, cfg.ServicesPath)
 	if err != nil {

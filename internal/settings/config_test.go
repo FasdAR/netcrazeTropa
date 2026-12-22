@@ -9,7 +9,6 @@ import (
 
 const sample = `routers:
   - name: home
-    update: true
     url: https://router.example
     login: operator
     password: secret
@@ -27,6 +26,13 @@ func configFile(t *testing.T, data string) string {
 	return path
 }
 
+func TestLoadRouterRejectsRemovedUpdateField(t *testing.T) {
+	data := strings.Replace(sample, "  - name: home\n", "  - name: home\n    update: true\n", 1)
+	if _, err := LoadRouter(configFile(t, data), "home"); err == nil || !strings.Contains(err.Error(), "invalid YAML") {
+		t.Fatalf("expected removed update field to be rejected, got %v", err)
+	}
+}
+
 func TestLoadRouterDoesNotFallBack(t *testing.T) {
 	if _, err := LoadRouter(configFile(t, sample), "removed"); err == nil {
 		t.Fatal("unknown router accepted")
@@ -39,7 +45,7 @@ func TestServicesPathRelativeToConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ServicesPath != filepath.Join(filepath.Dir(path), "services.yaml") || r.InterfaceID != "Wireguard1" || !r.Update {
+	if r.ServicesPath != filepath.Join(filepath.Dir(path), "services.yaml") || r.InterfaceID != "Wireguard1" {
 		t.Fatalf("unexpected selected router: %s %s", r.ServicesPath, r.InterfaceID)
 	}
 }
