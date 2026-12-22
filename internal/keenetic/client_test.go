@@ -162,6 +162,10 @@ func TestRouterChild(t *testing.T) {
 		testTokenChild(t, mode)
 		return
 	}
+	if strings.HasPrefix(mode, "awg-") {
+		testAWGChild(t, mode)
+		return
+	}
 	fixture := &routerFixture{mode: mode}
 	url := "http://router.test"
 	if strings.HasPrefix(mode, "backup") && mode != "backup-http" {
