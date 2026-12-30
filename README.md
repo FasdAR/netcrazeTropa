@@ -8,12 +8,14 @@ Tropa обновляет доменные группы и статические
 
 ```sh
 make build
-cp examples/config.yaml config.yaml
-cp examples/services.yaml services.yaml
-chmod 600 config.yaml
+./bin/tropa copyExample
 ```
 
 `make build` создаёт `./bin/tropa`. Без Make: `go build -o ./bin/tropa .`.
+
+`copyExample` создаёт `./bin/config.yaml` и `./bin/services.yaml` независимо от текущего рабочего каталога. Существующие файлы команда пропускает и не перезаписывает. Шаблоны уже встроены в бинарник: папка `examples/` и подключение к роутеру не нужны. Вписывайте реальные пароли и токены только в созданный `config.yaml`, а не в шаблоны.
+
+Чтобы заменить существующие конфиги свежими шаблонами, запустите `./bin/tropa copyExample --force`. Команда сохранит прежние `config.yaml` и `services.yaml` под именами `old.config.yaml` и `old.services.yaml` рядом с бинарником. Если имя хотя бы одной нужной копии уже занято, команда завершится с ошибкой до любых изменений. Не публикуйте `old.*`: в копиях могут остаться пароли и токены.
 
 Заполните `url` и `vpn.interfaceId` в `config.yaml`. Путь `vpn.services-path` отсчитывается от каталога `config.yaml`. Для каждого роутера выберите один способ входа:
 
@@ -25,7 +27,7 @@ chmod 600 config.yaml
 Не публикуйте файл с паролем или токеном. При отказе в доступе по токену Tropa не переходит на пароль. Перед `updateService` проверьте командой `backup`, что роутер разрешает скачивание конфигурации по токену. Без резервной копии обновление не начнётся.
 
 ```sh
-./bin/tropa init ./config.yaml --router home
+./bin/tropa init ./bin/config.yaml --router home
 ./bin/tropa info
 ./bin/tropa updateRepo
 ./bin/tropa updateService
@@ -59,7 +61,7 @@ AWG 3.1 и диапазоны `PersistentKeepalive` требуют KeeneticOS 5.
 Добавьте `--detailError` к любой команде, чтобы увидеть исходную причину ошибки, например сообщение парсера YAML, ошибку TLS или HTTP-статус отказа в доступе:
 
 ```sh
-./bin/tropa init ./config.yaml --router home --detailError
+./bin/tropa init ./bin/config.yaml --router home --detailError
 ```
 
 Флаг действует только для текущего запуска. **Подробный вывод в stderr может содержать приватные данные.** Перед отправкой кому-либо удалите из него адреса, токены, пароли и другие секреты. Флаг не включает журнал HTTP-трафика.
