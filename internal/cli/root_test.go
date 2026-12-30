@@ -17,10 +17,45 @@ import (
 
 func TestInitRequiresRouterEvenForSingleEntry(t *testing.T) {
 	a := &app.App{Open: func(settings.Router) (app.Router, error) { t.Fatal("opened router without --router"); return nil, nil }}
-	cmd := NewRoot(a, io.Discard, io.Discard)
+	cmd := NewRoot(a, io.Discard, io.Discard, nil)
 	cmd.SetArgs([]string{"init", "config.yaml"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "router") {
 		t.Fatalf("expected required router error, got %v", err)
+	}
+}
+
+func TestCopyExampleCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		force   bool
+		wantErr bool
+	}{
+		{name: "copy", args: []string{"copyExample"}},
+		{name: "force", args: []string{"copyExample", "--force"}, force: true},
+		{name: "reject positional", args: []string{"copyExample", "--force", "elsewhere"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := NewRoot(&app.App{}, &out, io.Discard, func(out io.Writer, force bool) error {
+				if tc.wantErr || force != tc.force {
+					t.Fatalf("unexpected copy invocation with force=%v", force)
+				}
+				_, err := io.WriteString(out, "Copied config.yaml\n")
+				return err
+			})
+			cmd.SetArgs(tc.args)
+			err := cmd.ExecuteContext(t.Context())
+			if tc.wantErr {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("expected rejection without copying, got err=%v, output=%q", err, out.String())
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out.String(), "Copied config.yaml") {
+				t.Fatalf("copy did not run: err=%v, output=%q", err, out.String())
+			}
+		})
 	}
 }
 
@@ -89,7 +124,7 @@ func TestBackupCommand(t *testing.T) {
 				return r, nil
 			}}
 			a.Backups.Executable = func() (string, error) { return filepath.Join(dir, "tropa"), nil }
-			cmd := NewRoot(a, &out, &out)
+			cmd := NewRoot(a, &out, &out, nil)
 			cmd.SetArgs(append([]string{"backup"}, tc.args...))
 			err := cmd.Execute()
 			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
@@ -132,7 +167,7 @@ func TestDeleteFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
 			a := &app.App{State: state, Open: func(settings.Router) (app.Router, error) { opens++; return deleteRouter{}, nil }}
-			root := NewRoot(a, io.Discard, io.Discard)
+			root := NewRoot(a, io.Discard, io.Discard, nil)
 			root.SetArgs(append([]string{"deleteInterfaceData"}, tc.args...))
 			if err := root.Execute(); (err == nil) != tc.valid || (opens == 1) != tc.valid {
 				t.Fatalf("valid=%v opens=%d err=%v", tc.valid, opens, err)

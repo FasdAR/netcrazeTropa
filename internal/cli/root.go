@@ -10,7 +10,7 @@ import (
 
 const DetailErrorFlag = "detailError"
 
-func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
+func NewRoot(a *app.App, out, errOut io.Writer, copyExample func(io.Writer, bool) error) *cobra.Command {
 	root := &cobra.Command{Use: "tropa", Short: "Manage VPN service routing on Netcraze/Keenetic", SilenceUsage: true, SilenceErrors: true, CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true}}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -26,9 +26,23 @@ func NewRoot(a *app.App, out, errOut io.Writer) *cobra.Command {
 		&cobra.Command{Use: "backup", Short: "Download the active router's saved configuration without changing it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.Backup(cmd.Context()) }},
 		&cobra.Command{Use: "updateRepo", Short: "Refresh the local service catalog", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateRepo(cmd.Context()) }},
 		&cobra.Command{Use: "updateService", Short: "Replace the active VPN interface's service data", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateService(cmd.Context()) }},
-		newDelete(a), newUpdateAWG(a),
+		newCopyExample(copyExample), newDelete(a), newUpdateAWG(a),
 	)
 	return root
+}
+
+func newCopyExample(copyExample func(io.Writer, bool) error) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "copyExample",
+		Short: "Copy example configuration files beside the executable",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return copyExample(cmd.OutOrStdout(), force)
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "Replace existing files after saving old.* backups")
+	return cmd
 }
 
 func newDelete(a *app.App) *cobra.Command {

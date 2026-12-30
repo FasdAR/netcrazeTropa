@@ -41,7 +41,13 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, open app.Ope
 		State:   settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
 		Open:    open, Progress: errOut, Catalog: userCatalog{executable: os.Executable},
 	}
-	cmd := cli.NewRoot(a, out, errOut)
+	cmd := cli.NewRoot(a, out, errOut, func(out io.Writer, force bool) error {
+		path, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("locate executable for examples: %w", err)
+		}
+		return copyExample(path, out, force)
+	})
 	cmd.SetArgs(args)
 	err = cmd.ExecuteContext(ctx)
 	if detail, _ := cmd.PersistentFlags().GetBool(cli.DetailErrorFlag); err != nil && detail {
