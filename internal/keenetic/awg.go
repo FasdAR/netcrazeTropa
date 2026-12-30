@@ -41,7 +41,10 @@ func (c *client) DiffAWG(ctx context.Context, confPath, interfaceID string) (str
 	if err != nil {
 		return "", fmt.Errorf("create private AWG preview directory: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		// Cleanup is best-effort and must not mask a preview error.
+		_ = os.RemoveAll(dir)
+	}()
 	snapshot := filepath.Join(dir, filepath.Base(confPath))
 	if err := os.WriteFile(snapshot, contents, 0600); err != nil {
 		return "", fmt.Errorf("write private AWG preview snapshot: %w", err)

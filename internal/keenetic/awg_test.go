@@ -72,9 +72,9 @@ func testAWGChild(t *testing.T, mode string) {
 				if mode == "awg-non-wireguard" {
 					kind = "Bridge"
 				}
-				fmt.Fprintf(w, `{"Wireguard7":{"id":"Wireguard7","type":%q}}`, kind)
+				_, _ = fmt.Fprintf(w, `{"Wireguard7":{"id":"Wireguard7","type":%q}}`, kind)
 			case "GET /rci/show/sc/interface/Wireguard7":
-				fmt.Fprint(w, `{"ip":{"address":{"address":"192.0.2.1","mask":"255.255.255.0"}},"wireguard":{"peer":[]}}`)
+				_, _ = fmt.Fprint(w, `{"ip":{"address":{"address":"192.0.2.1","mask":"255.255.255.0"}},"wireguard":{"peer":[]}}`)
 			case "POST /rci/":
 				var body struct {
 					Interface map[string]struct {
@@ -101,12 +101,11 @@ func testAWGChild(t *testing.T, mode string) {
 				status, id := "message", "Wireguard7"
 				switch mode {
 				case "awg-malformed":
-					fmt.Fprint(w, "{"+awgPrivateFixture)
-					break
+					_, _ = fmt.Fprint(w, "{"+awgPrivateFixture)
 				case "awg-wrong-target":
 					id = "Wireguard1"
 				case "awg-missing-status":
-					fmt.Fprint(w, `{"interface":{"Wireguard7":{"wireguard":{"import":{}}}}}`)
+					_, _ = fmt.Fprint(w, `{"interface":{"Wireguard7":{"wireguard":{"import":{}}}}}`)
 				case "awg-http-error":
 					w.WriteHeader(http.StatusBadGateway)
 				case "awg-rejected":
@@ -115,7 +114,7 @@ func testAWGChild(t *testing.T, mode string) {
 					status = "other"
 				}
 				if mode != "awg-malformed" && mode != "awg-missing-status" {
-					fmt.Fprintf(w, `{"interface":{"%s":{"wireguard":{"import":{"status":[{"status":"%s","message":%q}]}}}}}`, id, status, awgPrivateFixture)
+					_, _ = fmt.Fprintf(w, `{"interface":{"%s":{"wireguard":{"import":{"status":[{"status":"%s","message":%q}]}}}}}`, id, status, awgPrivateFixture)
 				}
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -141,9 +140,10 @@ func testAWGChild(t *testing.T, mode string) {
 	}
 	path := filepath.Join(t.TempDir(), "vpn.conf")
 	contents := awgFixture
-	if mode == "awg-interpolation" {
+	switch mode {
+	case "awg-interpolation":
 		contents = strings.Replace(contents, "Address = 192.0.2.2/24", "Address = %(PrivateKey)s", 1)
-	} else if mode == "awg-multiple-peers" {
+	case "awg-multiple-peers":
 		contents += "\n[Peer]\nPublicKey = fixture-second-peer\nAllowedIPs = 198.51.100.0/24\n"
 	}
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
