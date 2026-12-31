@@ -3,9 +3,7 @@
 /cedra/
 /config.yaml
 /services.yaml
-/.agents/
-/.pi/
+.pi/sandbox.json
 /.codegraph/
 /.superpowers/
 /docs/
-skills-lock.json

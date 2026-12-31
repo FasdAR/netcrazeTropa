@@ -1,13 +1,13 @@
 # Сохраните этот файл как config.yaml рядом с бинарником tropa.
 # В командах для роутера указывайте его name через --router, например --router home.
-routers:
-  - name: home
-    url: https://router.example.invalid
+routers: # Массив роутеров
+  - name: home # Название роутреа, используется только для управления в CLI
+    url: https://router.example.invalid # End-point для доступа к роутеру
     # Для входа по токену (только HTTPS) замените login и password на:
     # token: "YOUR_ROUTER_TOKEN"
     login: YOUR_ROUTER_LOGIN
     password: YOUR_ROUTER_PASSWORD
-    vpn:
+    vpn: # Описание интерфейса к которому необходимо сделать привязку
       interfaceId: Wireguard1
       services-path: ./services.yaml # Путь относительно config.yaml
       # Когда нужны несколько файлов служб, замените строку выше на список:
