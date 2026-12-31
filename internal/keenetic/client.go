@@ -66,7 +66,7 @@ func Open(cfg settings.Router) (app.Router, error) {
 		return nil, errors.New("router session is closed")
 	}
 	if connection.cfg != nil {
-		if *connection.cfg != cfg {
+		if !connection.cfg.Equal(cfg) {
 			return nil, errors.New("a different router is already configured for this process")
 		}
 		return &client{name: cfg.Name, interfaceID: cfg.InterfaceID}, nil
@@ -91,6 +91,7 @@ func Open(cfg settings.Router) (app.Router, error) {
 	// The library's explicit retry after an authentication rejection still works.
 	httpClient.SetRetryCount(0)
 	httpClient.SetResponseBodyLimit(8 << 20)
+	cfg.ServicesPaths = slices.Clone(cfg.ServicesPaths)
 	connection.cfg = &cfg
 	connection.tempDir = dir
 	return &client{name: cfg.Name, interfaceID: cfg.InterfaceID}, nil

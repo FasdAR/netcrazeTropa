@@ -9,4 +9,8 @@ routers:
     password: YOUR_ROUTER_PASSWORD
     vpn:
       interfaceId: Wireguard1
-      services-path: ./services.yaml
+      services-path: ./services.yaml # Путь относительно config.yaml
+      # Когда нужны несколько файлов служб, замените строку выше на список:
+      # services-path:
+      #   - ./services.yaml
+      #   - ./services-home.yaml

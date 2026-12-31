@@ -46,8 +46,8 @@ func (a *App) UpdateRepo(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
-	services, err := settings.LoadServices(path)
+func (a *App) prepare(ctx context.Context, paths ...string) (servicePlan, error) {
+	services, err := settings.LoadServices(paths...)
 	if err != nil {
 		return servicePlan{}, err
 	}
@@ -267,7 +267,7 @@ func (a *App) UpdateService(ctx context.Context, routerName string) error {
 		return err
 	}
 	a.progress("Reading service data: %s", cfg.Name)
-	plan, err := a.prepare(ctx, cfg.ServicesPath)
+	plan, err := a.prepare(ctx, cfg.ServicesPaths...)
 	if err != nil {
 		return fmt.Errorf("router %s: prepare update: %w", cfg.Name, err)
 	}

@@ -223,6 +223,69 @@ func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 	}
 }
 
+func TestUpdateServiceCombinesFiles(t *testing.T) {
+	a, r, c, _ := serviceSetup(t, "")
+	writeServicesFiles(t, a, "services: {alpha: {types: [domain]}, beta: {types: [domain]}}", "services: {gamma: {types: [domain]}}")
+	c.domainLists = map[string][]string{
+		"alpha": {"shared.example.com"},
+		"beta":  {"example.net"},
+		"gamma": {"another.example.com", "example.org"},
+	}
+	if err := a.UpdateService(t.Context(), "home"); err != nil {
+		t.Fatal(err)
+	}
+	want := []DomainGroup{
+		{Name: "tropa_alpha_1", Domains: []string{"example.com"}},
+		{Name: "tropa_beta_1", Domains: []string{"example.net"}},
+		{Name: "tropa_gamma_1", Domains: []string{"example.org"}},
+	}
+	if !slices.EqualFunc(r.addedDNS, want, func(a, b DomainGroup) bool {
+		return a.Name == b.Name && slices.Equal(a.Domains, b.Domains)
+	}) {
+		t.Fatalf("got groups %v, want %v", r.addedDNS, want)
+	}
+	if c.lookups != 1 || !slices.Equal(c.queries[Domain], []string{"alpha", "beta", "gamma"}) {
+		t.Fatalf("got %d lookups with queries %v, want one ordered domain batch", c.lookups, c.queries)
+	}
+}
+
+func TestUpdateServiceFileErrorsBeforeRouter(t *testing.T) {
+	for _, tc := range []struct{ name, extra, want string }{
+		{name: "missing", want: "extra.yaml"},
+		{name: "malformed", extra: "services: [", want: "invalid YAML"},
+		{name: "duplicate", extra: "services: {alpha: {types: [cidr]}}", want: `duplicate service "alpha"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, c, opens := serviceSetup(t, "")
+			writeServicesFiles(t, a, "services: {alpha: {types: [domain]}}", tc.extra)
+			err := a.UpdateService(t.Context(), "home")
+			if err == nil || !strings.Contains(err.Error(), "extra.yaml") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q for extra.yaml", err, tc.want)
+			}
+			if c.lookups != 0 || *opens != 0 {
+				t.Fatalf("got %d catalog lookups and %d router opens, want none", c.lookups, *opens)
+			}
+		})
+	}
+}
+
+func writeServicesFiles(t *testing.T, a *App, first, extra string) {
+	t.Helper()
+	path := testServicesPath(t, a)
+	config := strings.Replace(twoRouters, "services-path: services.yaml", "services-path: [services.yaml, extra.yaml]", 1)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "config.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if extra != "" {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "extra.yaml"), []byte(extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestUpdateSkipsCoveredRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

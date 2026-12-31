@@ -46,8 +46,60 @@ func TestServicesPathRelativeToConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ServicesPath != filepath.Join(filepath.Dir(path), "services.yaml") || r.InterfaceID != "Wireguard1" {
-		t.Fatalf("unexpected selected router: %s %s", r.ServicesPath, r.InterfaceID)
+	want := []string{filepath.Join(filepath.Dir(path), "services.yaml")}
+	if !reflect.DeepEqual(r.ServicesPaths, want) || r.InterfaceID != "Wireguard1" {
+		t.Fatalf("unexpected selected router: %v %s", r.ServicesPaths, r.InterfaceID)
+	}
+}
+
+func TestServicesPaths(t *testing.T) {
+	absolute := filepath.ToSlash(filepath.Join(t.TempDir(), "extra.yaml"))
+	data := strings.Replace(sample, "./services.yaml", `[./services.yaml, '`+strings.ReplaceAll(absolute, "'", "''")+`', sub/local.yaml]`, 1)
+	path := configFile(t, data)
+	r, err := LoadRouter(path, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	want := []string{filepath.Join(dir, "services.yaml"), filepath.FromSlash(absolute), filepath.Join(dir, "sub", "local.yaml")}
+	if !reflect.DeepEqual(r.ServicesPaths, want) {
+		t.Fatalf("got services paths %v, want %v", r.ServicesPaths, want)
+	}
+}
+
+func TestServicesPathsRejectInvalidValues(t *testing.T) {
+	for name, data := range map[string]string{
+		"missing":     strings.Replace(sample, "      services-path: ./services.yaml\n", "", 1),
+		"empty":       strings.Replace(sample, "./services.yaml", "[]", 1),
+		"null":        strings.Replace(sample, "./services.yaml", "null", 1),
+		"blank item":  strings.Replace(sample, "./services.yaml", "['  ']", 1),
+		"null item":   strings.Replace(sample, "./services.yaml", "[null]", 1),
+		"number item": strings.Replace(sample, "./services.yaml", "[123]", 1),
+		"mapping":     strings.Replace(sample, "./services.yaml", "{first: services.yaml}", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadRouter(configFile(t, data), "home"); err == nil {
+				t.Fatal("expected invalid services-path to be rejected")
+			}
+		})
+	}
+}
+
+func TestRouterEqual(t *testing.T) {
+	a := Router{Name: "home", URL: "https://router.example", Token: "example", InterfaceID: "Wireguard1", ServicesPaths: []string{"common.yaml", "extra.yaml"}}
+	b := a
+	b.ServicesPaths = []string{"common.yaml", "extra.yaml"}
+	if !a.Equal(b) {
+		t.Fatal("equivalent configurations with separate path slices must compare equal")
+	}
+	b.ServicesPaths[0], b.ServicesPaths[1] = b.ServicesPaths[1], b.ServicesPaths[0]
+	if a.Equal(b) {
+		t.Fatal("configurations with a different file order must not compare equal")
+	}
+	b = a
+	b.Token = "different"
+	if a.Equal(b) {
+		t.Fatal("configurations with different credentials must not compare equal")
 	}
 }
 

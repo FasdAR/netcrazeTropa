@@ -19,7 +19,15 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 type Router struct {
 	Name, URL, Login, Password, Token string
-	InterfaceID, ServicesPath         string
+	InterfaceID                       string
+	ServicesPaths                     []string
+}
+
+// Equal reports whether both configurations select the same router and settings.
+func (r Router) Equal(other Router) bool {
+	return r.Name == other.Name && r.URL == other.URL && r.Login == other.Login &&
+		r.Password == other.Password && r.Token == other.Token && r.InterfaceID == other.InterfaceID &&
+		slices.Equal(r.ServicesPaths, other.ServicesPaths)
 }
 
 type routerYAML struct {
@@ -29,8 +37,8 @@ type routerYAML struct {
 	Password string `yaml:"password"`
 	Token    string `yaml:"token"`
 	VPN      struct {
-		InterfaceID  string `yaml:"interfaceId"`
-		ServicesPath string `yaml:"services-path"`
+		InterfaceID  string    `yaml:"interfaceId"`
+		ServicesPath yaml.Node `yaml:"services-path"`
 	} `yaml:"vpn"`
 }
 
@@ -110,19 +118,47 @@ func loadRouter(path, name, interfaceID string) (Router, error) {
 	if !identifier.MatchString(selected.VPN.InterfaceID) {
 		return Router{}, errors.New("invalid vpn.interfaceId")
 	}
-	if strings.TrimSpace(selected.VPN.ServicesPath) == "" {
-		return Router{}, errors.New("vpn.services-path is required")
-	}
-	services := selected.VPN.ServicesPath
-	if !filepath.IsAbs(services) {
-		services = filepath.Join(filepath.Dir(path), services)
-	}
-	services, err = filepath.Abs(services)
+	services, err := resolveServicesPaths(&selected.VPN.ServicesPath, path)
 	if err != nil {
 		return Router{}, err
 	}
-	router.InterfaceID, router.ServicesPath = selected.VPN.InterfaceID, services
+	router.InterfaceID, router.ServicesPaths = selected.VPN.InterfaceID, services
 	return router, nil
+}
+
+func resolveServicesPaths(node *yaml.Node, configPath string) ([]string, error) {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	if node.Kind == 0 || node.ShortTag() == "!!null" {
+		return nil, errors.New("vpn.services-path is required")
+	}
+	items := []*yaml.Node{node}
+	if node.Kind == yaml.SequenceNode {
+		items = node.Content
+	}
+	if len(items) == 0 {
+		return nil, errors.New("vpn.services-path must not be empty")
+	}
+	paths := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Kind == yaml.AliasNode {
+			item = item.Alias
+		}
+		if item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" || strings.TrimSpace(item.Value) == "" {
+			return nil, errors.New("vpn.services-path must be a non-blank string or a list of non-blank strings")
+		}
+		path := item.Value
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(filepath.Dir(configPath), path)
+		}
+		path, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 type Source string
@@ -145,8 +181,21 @@ type Service struct {
 	Direct  *DirectData
 }
 
-// LoadServices keeps the order of the YAML mapping for domain deduplication.
-func LoadServices(path string) ([]Service, error) {
+// LoadServices keeps file and YAML mapping order for domain deduplication.
+func LoadServices(paths ...string) ([]Service, error) {
+	var services []Service
+	names := make(map[string]bool)
+	for _, path := range paths {
+		list, err := loadServicesFile(path, names)
+		if err != nil {
+			return nil, fmt.Errorf("load services from %q: %w", path, err)
+		}
+		services = append(services, list...)
+	}
+	return services, nil
+}
+
+func loadServicesFile(path string, names map[string]bool) ([]Service, error) {
 	var cfg struct {
 		Services yaml.Node `yaml:"services"`
 	}
@@ -157,7 +206,6 @@ func LoadServices(path string) ([]Service, error) {
 		return nil, errors.New("services must be a non-empty mapping")
 	}
 	var services []Service
-	names := make(map[string]bool)
 	for i := 0; i < len(cfg.Services.Content); i += 2 {
 		key, value := cfg.Services.Content[i], cfg.Services.Content[i+1]
 		name := key.Value
