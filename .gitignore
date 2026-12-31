@@ -7,3 +7,4 @@
 /.codegraph/
 /.superpowers/
 /docs/
+*.DS_Store
