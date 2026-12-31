@@ -23,6 +23,7 @@ require (
 	github.com/rogpeppe/go-internal v1.10.0 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
+	golang.org/x/crypto v0.47.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 	golang.org/x/term v0.39.0 // indirect
 	golang.org/x/text v0.33.0 // indirect
@@ -33,6 +34,6 @@ require (
 require (
 	github.com/FasdAR/cedra v0.0.2
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/noksa/gokeenapi v1.8.0
+	github.com/noksa/gokeenapi v1.8.2
 	github.com/spf13/pflag v1.0.10 // indirect
 )
