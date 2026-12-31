@@ -64,13 +64,14 @@ func TestUpdateAWGWorkflow(t *testing.T) {
 				ids = append(ids, "Wireguard7")
 			}
 			r := &awgWorkflowRouter{infoRouter: infoRouter{info: RouterInfo{InterfaceIDs: ids}}, backupErr: tc.backupErr, importErr: tc.importErr}
-			a := &App{Open: func(cfg settings.Router) (Router, error) {
+			executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+			a := &App{Executable: executable, Open: func(cfg settings.Router) (Router, error) {
 				if cfg.Name != "home" || cfg.InterfaceID != "Wireguard7" {
 					t.Fatalf("wrong router scope: %s/%s", cfg.Name, cfg.InterfaceID)
 				}
 				return r, nil
-			}, Backups: backup.Store{Executable: func() (string, error) { return filepath.Join(dir, "tropa"), nil }}}
-			diff, err := a.UpdateAWG(t.Context(), path, "home", "vpn.conf", "Wireguard7", tc.preview)
+			}, Backups: backup.Store{Executable: executable}}
+			diff, err := a.UpdateAWG(t.Context(), "home", "vpn.conf", "Wireguard7", tc.preview)
 			if (err != nil) != (tc.backupErr != nil || tc.importErr != nil || tc.absent) || !slices.Equal(r.calls, tc.calls) {
 				t.Fatalf("err=%v calls=%v want %v", err, r.calls, tc.calls)
 			}

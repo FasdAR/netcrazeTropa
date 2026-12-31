@@ -109,14 +109,11 @@ func (r *serviceRouter) Save(context.Context) error {
 func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCatalog, *int) {
 	t.Helper()
 	a, path, _ := setup(t)
-	a.Backups.Executable = func() (string, error) { return filepath.Join(filepath.Dir(path), "tropa"), nil }
+	a.Backups.Executable = a.Executable
 	if kinds != "" {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "services.yaml"), []byte("services: {youtube: ["+kinds+"]}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := a.State.Save(settings.Selection{ConfigPath: path, RouterName: "home"}); err != nil {
-		t.Fatal(err)
 	}
 	c := &serviceCatalog{records: map[Kind][]string{Domain: {"example.com"}, CIDR: {"198.51.100.0/24"}}}
 	r := &serviceRouter{infoRouter: infoRouter{info: RouterInfo{Name: "Keenetic", NDMS: "5.1", InterfaceIDs: []string{"Wireguard1"}}}, bindings: []DNSBinding{{"manual", "Wireguard1"}, {"foreign", "Wireguard2"}, {"unbound", ""}}, routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
@@ -144,7 +141,7 @@ func (r *serviceRouter) VerifyLive(_ context.Context, iface string, want Expecte
 func TestSaveOrder(t *testing.T) {
 	a, r, _, _ := serviceSetup(t, "domain, cidr")
 	r.verifyErr = errors.New("mismatch")
-	if err := a.UpdateService(t.Context()); !errors.Is(err, r.verifyErr) || slices.Contains(r.calls, "save") {
+	if err := a.UpdateService(t.Context(), "home"); !errors.Is(err, r.verifyErr) || slices.Contains(r.calls, "save") {
 		t.Fatalf("err=%v calls=%v", err, r.calls)
 	}
 	if r.verified == nil || len(r.verified.Groups) == 0 || len(r.verified.Routes) == 0 || r.callsAtVerify != 4 {
@@ -152,7 +149,7 @@ func TestSaveOrder(t *testing.T) {
 	}
 	for _, kind := range []Kind{Domain, CIDR} {
 		a, r, _, _ = serviceSetup(t, "domain, cidr")
-		if err := a.DeleteInterfaceData(t.Context(), kind); err != nil {
+		if err := a.DeleteInterfaceData(t.Context(), "home", kind); err != nil {
 			t.Fatal(err)
 		}
 		if r.verified == nil || (r.verified.Groups != nil) != (kind == Domain) || (r.verified.Routes != nil) != (kind == CIDR) || len(r.verified.Groups)+len(r.verified.Routes) != 0 || r.callsAtVerify != 1 {
@@ -163,7 +160,7 @@ func TestSaveOrder(t *testing.T) {
 
 func TestUpdateServiceOrderAndScope(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain, cidr")
-	if err := a.UpdateService(t.Context()); err != nil {
+	if err := a.UpdateService(t.Context(), "home"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"delete DNS Wireguard1", "add DNS Wireguard1", "delete routes Wireguard1", "add routes Wireguard1", "save"}
@@ -174,18 +171,14 @@ func TestUpdateServiceOrderAndScope(t *testing.T) {
 
 func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain")
-	s, err := a.State.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+	path := testServicesPath(t, a)
 	if err := os.WriteFile(path, []byte("services: {stitch: [domain], youtube: [domain]}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c.emptyService = "stitch"
 	var progress bytes.Buffer
 	a.Progress = &progress
-	if err := a.UpdateService(t.Context()); err != nil {
+	if err := a.UpdateService(t.Context(), "home"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(progress.String(), "service stitch (domain): no data, skipped") {
@@ -198,11 +191,7 @@ func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 
 func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain")
-	s, err := a.State.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+	path := testServicesPath(t, a)
 	if err := os.WriteFile(path, []byte("services: {x: [domain], grok: [domain], youtube: [domain]}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +200,7 @@ func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 		"grok":    {"grok.com", "cdn.x.ai", "api.example.co.uk", "example.co.uk"},
 		"youtube": {"googlevideo.com"},
 	}
-	if err := a.UpdateService(t.Context()); err != nil {
+	if err := a.UpdateService(t.Context(), "home"); err != nil {
 		t.Fatal(err)
 	}
 	want := []DomainGroup{
@@ -251,16 +240,12 @@ func TestUpdateSkipsCoveredRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r, c, _ := serviceSetup(t, "")
-			s, err := a.State.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(filepath.Dir(s.ConfigPath), "services.yaml")
+			path := testServicesPath(t, a)
 			if err := os.WriteFile(path, []byte("services: {a: [cidr], b: [cidr]}\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			c.cidrLists = map[string][]string{"a": {"192.168.3.0/26", "192.168.5.0/25"}, "b": tc.second}
-			if err := a.UpdateService(t.Context()); err != nil {
+			if err := a.UpdateService(t.Context(), "home"); err != nil {
 				t.Fatal(err)
 			}
 			if r.verified == nil || !slices.Equal(r.verified.Routes, tc.want) {
@@ -282,7 +267,7 @@ func TestUpdateLeavesEmptyTypesUntouched(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r, c, opens := serviceSetup(t, "domain, cidr")
 			c.records[Domain], c.records[CIDR] = tc.domains, tc.routes
-			if err := a.UpdateService(t.Context()); err != nil {
+			if err := a.UpdateService(t.Context(), "home"); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(r.calls, tc.calls) || (len(tc.calls) == 0 && *opens != 0) {
@@ -302,7 +287,7 @@ func TestUpdateBoundaries(t *testing.T) {
 	for i := range 1025 {
 		c.records[CIDR] = append(c.records[CIDR], fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
 	}
-	if err := a.UpdateService(t.Context()); err != nil {
+	if err := a.UpdateService(t.Context(), "home"); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.addedDNS) != 2 || r.addedDNS[0].Name != "tropa_youtube_1" || r.addedDNS[1].Name != "tropa_youtube_2" || len(r.addedDNS[0].Domains) != 300 || len(r.addedDNS[1].Domains) != 1 || !slices.Equal(r.batchSizes, []int{1024, 1}) {
@@ -313,7 +298,7 @@ func TestUpdateBoundaries(t *testing.T) {
 func TestUpdateRejectsForeignNameCollision(t *testing.T) {
 	a, r, _, _ := serviceSetup(t, "domain")
 	r.bindings = append(r.bindings, DNSBinding{"tropa_youtube_1", "Wireguard1"}, DNSBinding{"tropa_youtube_1", "Wireguard2"})
-	if err := a.UpdateService(t.Context()); err == nil || len(r.calls) != 0 {
+	if err := a.UpdateService(t.Context(), "home"); err == nil || len(r.calls) != 0 {
 		t.Fatalf("shared collision: err=%v calls=%v", err, r.calls)
 	}
 }
@@ -333,7 +318,7 @@ func TestUpdateFailsBeforeAnyMutation(t *testing.T) {
 			case "absent interface":
 				r.info.InterfaceIDs = nil
 			}
-			err := a.UpdateService(t.Context())
+			err := a.UpdateService(t.Context(), "home")
 			if err == nil || len(r.calls) != 0 {
 				t.Fatalf("err=%v calls=%v", err, r.calls)
 			}
@@ -345,7 +330,7 @@ func TestUpdateOnlyRequestedType(t *testing.T) {
 	for _, kind := range []string{"domain", "cidr"} {
 		t.Run(kind, func(t *testing.T) {
 			a, r, _, _ := serviceSetup(t, kind)
-			if err := a.UpdateService(t.Context()); err != nil {
+			if err := a.UpdateService(t.Context(), "home"); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{"delete DNS Wireguard1", "add DNS Wireguard1", "save"}
@@ -377,7 +362,7 @@ func TestDeleteInterfaceData(t *testing.T) {
 				r.bindings = nil
 			}
 			r.failDelete = tc.fail
-			err := a.DeleteInterfaceData(t.Context(), tc.kind)
+			err := a.DeleteInterfaceData(t.Context(), "home", tc.kind)
 			if (err != nil) != tc.fail || tc.fail && !strings.Contains(err.Error(), "partially") {
 				t.Fatalf("error %v", err)
 			}
@@ -391,12 +376,32 @@ func TestDeleteInterfaceData(t *testing.T) {
 	}
 }
 
+func testServicesPath(t *testing.T, a *App) string {
+	t.Helper()
+	exe, err := a.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(filepath.Dir(exe), "services.yaml")
+}
+
 func TestUpdateRepoOnlySyncs(t *testing.T) {
-	a, _, c, opens := serviceSetup(t, "")
+	c := &serviceCatalog{}
+	a := &App{
+		Catalog: c,
+		Executable: func() (string, error) {
+			t.Fatal("updateRepo looked up a router config")
+			return "", nil
+		},
+		Open: func(settings.Router) (Router, error) {
+			t.Fatal("updateRepo opened a router")
+			return nil, nil
+		},
+	}
 	if err := a.UpdateRepo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if c.syncs != 1 || *opens != 0 {
-		t.Fatalf("syncs: %d, opens: %d", c.syncs, *opens)
+	if c.syncs != 1 {
+		t.Fatalf("syncs: %d", c.syncs)
 	}
 }

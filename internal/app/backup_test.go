@@ -31,7 +31,7 @@ func TestBackupGate(t *testing.T) {
 			case "empty":
 				c.records = nil
 			}
-			err := a.UpdateService(t.Context())
+			err := a.UpdateService(t.Context(), "home")
 			if (err == nil) != (mode == "ok" || mode == "empty") || (len(r.calls) > 0) != (mode == "ok") {
 				t.Fatal(mode, err, r.calls)
 			}

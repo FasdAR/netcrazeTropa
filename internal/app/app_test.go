@@ -40,7 +40,7 @@ func setup(t *testing.T) (*App, string, *[]string) {
 		t.Fatal(err)
 	}
 	var calls []string
-	a := &App{State: settings.StateFile{Path: filepath.Join(dir, "selection.json")}, Open: func(r settings.Router) (Router, error) {
+	a := &App{Executable: func() (string, error) { return filepath.Join(dir, "tropa"), nil }, Open: func(r settings.Router) (Router, error) {
 		calls = append(calls, r.Name)
 		if r.Name == "office" {
 			return infoRouter{err: errors.New("offline")}, nil
@@ -50,30 +50,16 @@ func setup(t *testing.T) (*App, string, *[]string) {
 	return a, path, &calls
 }
 
-func TestInitSwitchPreservesSelectionOnFailure(t *testing.T) {
-	a, path, _ := setup(t)
-	if _, err := a.Init(t.Context(), path, "home"); err != nil {
-		t.Fatal(err)
+func TestInfoUsesNamedRouter(t *testing.T) {
+	a, _, calls := setup(t)
+	if _, err := a.Info(t.Context(), "office"); err == nil {
+		t.Fatal("expected offline router error")
 	}
-	if _, err := a.Init(t.Context(), path, "office"); err == nil {
-		t.Fatal("offline router selected")
-	}
-	s, err := a.State.Load()
-	if err != nil || s.RouterName != "home" || s.ConfigPath != path {
-		t.Fatalf("selection: %+v, %v", s, err)
-	}
-}
-
-func TestInfoOnlyUsesActiveRouter(t *testing.T) {
-	a, path, calls := setup(t)
-	if _, err := a.Init(t.Context(), path, "home"); err != nil {
-		t.Fatal(err)
-	}
-	info, err := a.Info(t.Context())
+	info, err := a.Info(t.Context(), "home")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(*calls, []string{"home", "home"}) || info.NDMS != "5.1" || !slices.Equal(info.InterfaceIDs, []string{"GigabitEthernet0", "Wireguard1"}) {
+	if !slices.Equal(*calls, []string{"office", "home"}) || info.NDMS != "5.1" || !slices.Equal(info.InterfaceIDs, []string{"GigabitEthernet0", "Wireguard1"}) {
 		t.Fatalf("calls %v, info %+v", *calls, info)
 	}
 }

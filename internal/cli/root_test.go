@@ -15,12 +15,53 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
-func TestInitRequiresRouterEvenForSingleEntry(t *testing.T) {
-	a := &app.App{Open: func(settings.Router) (app.Router, error) { t.Fatal("opened router without --router"); return nil, nil }}
-	cmd := NewRoot(a, io.Discard, io.Discard, nil)
-	cmd.SetArgs([]string{"init", "config.yaml"})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "router") {
-		t.Fatalf("expected required router error, got %v", err)
+func TestRouterFlagRequired(t *testing.T) {
+	for _, args := range [][]string{
+		{"info"}, {"backup"}, {"updateService"}, {"deleteInterfaceData", "--domains"},
+		{"updateAWG", "--conf-file", "vpn.conf", "--interface-id", "Wireguard1", "--dry-run"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			for _, tc := range []struct {
+				extra []string
+				want  string
+			}{
+				{nil, `required flag(s) "router" not set`},
+				{[]string{"--router="}, "--router must not be blank"},
+				{[]string{"--router", " \t"}, "--router must not be blank"},
+			} {
+				a := &app.App{
+					Executable: func() (string, error) {
+						t.Fatal("looked up config without a router name")
+						return "", nil
+					},
+					Open: func(settings.Router) (app.Router, error) {
+						t.Fatal("opened router without a name")
+						return nil, nil
+					},
+				}
+				cmd := NewRoot(a, io.Discard, io.Discard, nil)
+				cmd.SetArgs(append(args, tc.extra...))
+				if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("extra args %q: got %v, want %q", tc.extra, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyRouterArgumentsRemoved(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"init"}, `unknown command "init"`},
+		{[]string{"updateAWG", "--config", "config.yaml"}, "unknown flag: --config"},
+	} {
+		cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil)
+		cmd.SetArgs(tc.args)
+		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("args %q: got %v, want %q", tc.args, err, tc.want)
+		}
 	}
 }
 
@@ -67,7 +108,7 @@ func (deleteRouter) Info(context.Context) (app.RouterInfo, error) {
 func (deleteRouter) DNSBindings(context.Context) ([]app.DNSBinding, error)        { return nil, nil }
 func (deleteRouter) StaticRoutes(context.Context, string) ([]netip.Prefix, error) { return nil, nil }
 
-func activeRouterState(t *testing.T, dir string) settings.StateFile {
+func routerExecutable(t *testing.T, dir string) func() (string, error) {
 	t.Helper()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(`routers:
@@ -79,11 +120,7 @@ func activeRouterState(t *testing.T, dir string) settings.StateFile {
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	state := settings.StateFile{Path: filepath.Join(dir, "selection.json")}
-	if err := state.Save(settings.Selection{ConfigPath: path, RouterName: "home"}); err != nil {
-		t.Fatal(err)
-	}
-	return state
+	return func() (string, error) { return filepath.Join(dir, "tropa"), nil }
 }
 
 type backupRouter struct {
@@ -116,16 +153,16 @@ func TestBackupCommand(t *testing.T) {
 			var out bytes.Buffer
 			r := &backupRouter{err: tc.downloadErr}
 			opens := 0
-			a := &app.App{State: activeRouterState(t, dir), Progress: &out, Open: func(settings.Router) (app.Router, error) {
+			a := &app.App{Executable: routerExecutable(t, dir), Progress: &out, Open: func(settings.Router) (app.Router, error) {
 				opens++
 				if tc.unsupported {
 					return deleteRouter{}, nil
 				}
 				return r, nil
 			}}
-			a.Backups.Executable = func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+			a.Backups.Executable = a.Executable
 			cmd := NewRoot(a, &out, &out, nil)
-			cmd.SetArgs(append([]string{"backup"}, tc.args...))
+			cmd.SetArgs(append([]string{"backup", "--router", "home"}, tc.args...))
 			err := cmd.Execute()
 			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("got %v, want error %q", err, tc.wantErr)
@@ -155,20 +192,20 @@ func TestBackupCommand(t *testing.T) {
 }
 
 func TestDeleteFlags(t *testing.T) {
-	state := activeRouterState(t, t.TempDir())
+	executable := routerExecutable(t, t.TempDir())
 	for _, tc := range []struct {
 		name  string
 		args  []string
 		valid bool
 	}{
-		{name: "neither"}, {name: "both", args: []string{"--domains", "--cidr"}}, {name: "router forbidden", args: []string{"--domains", "--router", "home"}},
+		{name: "neither"}, {name: "both", args: []string{"--domains", "--cidr"}},
 		{name: "domains", args: []string{"--domains"}, valid: true}, {name: "cidr", args: []string{"--cidr"}, valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
-			a := &app.App{State: state, Open: func(settings.Router) (app.Router, error) { opens++; return deleteRouter{}, nil }}
+			a := &app.App{Executable: executable, Open: func(settings.Router) (app.Router, error) { opens++; return deleteRouter{}, nil }}
 			root := NewRoot(a, io.Discard, io.Discard, nil)
-			root.SetArgs(append([]string{"deleteInterfaceData"}, tc.args...))
+			root.SetArgs(append([]string{"deleteInterfaceData", "--router", "home"}, tc.args...))
 			if err := root.Execute(); (err == nil) != tc.valid || (opens == 1) != tc.valid {
 				t.Fatalf("valid=%v opens=%d err=%v", tc.valid, opens, err)
 			}

@@ -1,3 +1,5 @@
+# Сохраните этот файл как config.yaml рядом с бинарником tropa.
+# В командах для роутера указывайте его name через --router, например --router home.
 routers:
   - name: home
     url: https://router.example.invalid

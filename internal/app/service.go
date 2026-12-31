@@ -38,9 +38,6 @@ type servicePlan struct {
 }
 
 func (a *App) UpdateRepo(ctx context.Context) error {
-	if _, err := a.active(); err != nil {
-		return err
-	}
 	a.progress("Updating service catalog")
 	if err := a.Catalog.Sync(ctx); err != nil {
 		return fmt.Errorf("update service catalog: %w", err)
@@ -193,8 +190,8 @@ func (a *App) deleteRoutes(ctx context.Context, cfg settings.Router, r Router, r
 	return a.change(cfg, "Deleting static routes", func() error { return r.DeleteRoutes(ctx, cfg.InterfaceID, routes) })
 }
 
-func (a *App) UpdateService(ctx context.Context) error {
-	cfg, err := a.active()
+func (a *App) UpdateService(ctx context.Context, routerName string) error {
+	cfg, err := a.loadRouter(routerName)
 	if err != nil {
 		return err
 	}
@@ -261,11 +258,11 @@ func (a *App) applyService(ctx context.Context, cfg settings.Router, r Router, p
 	return a.saveVerified(ctx, cfg, r, Expected{Groups: plan.groups, Routes: plan.routes})
 }
 
-func (a *App) DeleteInterfaceData(ctx context.Context, kind Kind) error {
+func (a *App) DeleteInterfaceData(ctx context.Context, routerName string, kind Kind) error {
 	if kind != Domain && kind != CIDR {
 		return fmt.Errorf("expected domain or cidr")
 	}
-	cfg, err := a.active()
+	cfg, err := a.loadRouter(routerName)
 	if err != nil {
 		return err
 	}

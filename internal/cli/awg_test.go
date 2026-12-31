@@ -14,7 +14,7 @@ import (
 )
 
 func TestUpdateAWGFlags(t *testing.T) {
-	flags := []string{"--config", "--router", "--conf-file", "--interface-id"}
+	flags := []string{"--router", "--conf-file", "--interface-id"}
 	for i, flag := range flags {
 		for _, blank := range []bool{false, true} {
 			args := []string{"updateAWG"}
@@ -33,7 +33,7 @@ func TestUpdateAWGFlags(t *testing.T) {
 		}
 	}
 	cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil)
-	cmd.SetArgs([]string{"updateAWG", "--config", "a", "--router", "b", "--conf-file", "c", "--interface-id", "d", "extra"})
+	cmd.SetArgs([]string{"updateAWG", "--router", "b", "--conf-file", "c", "--interface-id", "d", "extra"})
 	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "extra") {
 		t.Fatalf("expected positional argument error, got %v", err)
 	}
@@ -53,7 +53,9 @@ func (previewRouter) PrepareAWG(context.Context, string, string) (func(context.C
 }
 
 func TestUpdateAWGPreviewOutput(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
 	if err := os.WriteFile(path, []byte("routers: [{name: home, url: 'https://router.example', login: op, password: secret}]"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -64,9 +66,9 @@ func TestUpdateAWGPreviewOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			opens := 0
-			a := &app.App{Open: func(settings.Router) (app.Router, error) { opens++; return previewRouter{diff: tc.diff}, nil }}
+			a := &app.App{Executable: executable, Open: func(settings.Router) (app.Router, error) { opens++; return previewRouter{diff: tc.diff}, nil }}
 			cmd := NewRoot(a, &out, io.Discard, nil)
-			cmd.SetArgs([]string{"updateAWG", "--config", path, "--router", tc.router, "--conf-file", "vpn.conf", "--interface-id", "Wireguard7", "--dry-run"})
+			cmd.SetArgs([]string{"updateAWG", "--router", tc.router, "--conf-file", "vpn.conf", "--interface-id", "Wireguard7", "--dry-run"})
 			err := cmd.ExecuteContext(t.Context())
 			if tc.opens == 0 {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {

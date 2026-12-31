@@ -7,9 +7,9 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/backup"
 )
 
-// Backup downloads the active router's saved configuration without changing it.
-func (a *App) Backup(ctx context.Context) error {
-	cfg, err := a.active()
+// Backup downloads the selected router's saved configuration without changing it.
+func (a *App) Backup(ctx context.Context, routerName string) error {
+	cfg, err := a.loadRouter(routerName)
 	if err != nil {
 		return err
 	}

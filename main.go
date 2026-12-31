@@ -17,12 +17,11 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/cli"
 	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
-	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, keenetic.Open)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, keenetic.Open, os.Executable)
 	err = errors.Join(err, keenetic.Close())
 	stop()
 	if err != nil {
@@ -31,25 +30,21 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, out, errOut io.Writer, open app.OpenRouter) error {
-	cfgDir, err := os.UserConfigDir()
-	if err != nil {
-		return fmt.Errorf("locate user config: %w", err)
-	}
+func run(ctx context.Context, args []string, out, errOut io.Writer, open app.OpenRouter, executable func() (string, error)) error {
 	a := &app.App{
-		Backups: backup.Store{Executable: os.Executable, Now: time.Now},
-		State:   settings.StateFile{Path: filepath.Join(cfgDir, "tropa", "selection.json")},
-		Open:    open, Progress: errOut, Catalog: userCatalog{executable: os.Executable},
+		Executable: executable,
+		Backups:    backup.Store{Executable: executable, Now: time.Now},
+		Open:       open, Progress: errOut, Catalog: userCatalog{executable: executable},
 	}
 	cmd := cli.NewRoot(a, out, errOut, func(out io.Writer, force bool) error {
-		path, err := os.Executable()
+		path, err := executable()
 		if err != nil {
 			return fmt.Errorf("locate executable for examples: %w", err)
 		}
 		return copyExample(path, out, force)
 	})
 	cmd.SetArgs(args)
-	err = cmd.ExecuteContext(ctx)
+	err := cmd.ExecuteContext(ctx)
 	if detail, _ := cmd.PersistentFlags().GetBool(cli.DetailErrorFlag); err != nil && detail {
 		_, _ = fmt.Fprintln(errOut, "WARNING: Detailed errors may contain sensitive information.")
 		return diagnostic.Reveal(err)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,11 +48,13 @@ func TestCatalogReadsCedraDirectoryBesideExecutable(t *testing.T) {
 }
 
 func TestDetailError(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "routers.yaml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
 	if err := os.WriteFile(path, []byte("routers:\n  - privateField: value\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"init", path, "--router", "home"}
+	args := []string{"info", "--router", "home"}
 	for _, tc := range []struct {
 		args   []string
 		detail bool
@@ -62,7 +65,7 @@ func TestDetailError(t *testing.T) {
 		{args, false},
 	} {
 		var stderr bytes.Buffer
-		err := run(t.Context(), tc.args, io.Discard, &stderr, nil)
+		err := run(t.Context(), tc.args, io.Discard, &stderr, nil, executable)
 		if err == nil || !strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "privateField") != tc.detail {
 			t.Fatalf("args %v: unexpected error: %v", tc.args, err)
 		}
@@ -74,12 +77,12 @@ func TestDetailError(t *testing.T) {
 
 func TestRouterSwitchAcrossInvocations(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
-	t.Setenv("APPDATA", filepath.Join(dir, "config"))
-	t.Setenv("LOCALAPPDATA", filepath.Join(dir, "cache"))
-	path := filepath.Join(dir, "routers.yaml")
+	t.Chdir(t.TempDir())
+	executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+	if err := os.WriteFile("config.yaml", []byte("not: the router config\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(`routers:
   - name: home
     url: https://home.example
@@ -100,13 +103,46 @@ func TestRouterSwitchAcrossInvocations(t *testing.T) {
 		return endpoint{url: cfg.URL}, nil
 	}
 	var out bytes.Buffer
-	for _, args := range [][]string{{"init", path, "--router", "home"}, {"init", path, "--router", "office"}, {"info"}} {
+	for _, name := range []string{"home", "office"} {
 		out.Reset()
-		if err := run(t.Context(), args, &out, io.Discard, open); err != nil {
+		if err := run(t.Context(), []string{"info", "--router", name}, &out, io.Discard, open, executable); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !slices.Equal(calls, []string{"https://home.example", "https://office.example", "https://office.example"}) || !strings.Contains(out.String(), "https://office.example") || strings.Contains(out.String(), "https://home.example") {
+	if !slices.Equal(calls, []string{"https://home.example", "https://office.example"}) || !strings.Contains(out.String(), "https://office.example") || strings.Contains(out.String(), "https://home.example") {
 		t.Fatalf("endpoints: %v, info: %s", calls, &out)
+	}
+}
+
+func TestRouterSelectionErrors(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{name: "missing config", want: "config.yaml"},
+		{name: "unknown router", yaml: "routers: [{name: office}]", want: `router "home" not found`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.yaml != "" {
+				if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(tc.yaml), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func(settings.Router) (app.Router, error) {
+				t.Fatal("opened router without a valid config entry")
+				return nil, nil
+			}
+			executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+			err := run(t.Context(), []string{"info", "--router", "home"}, io.Discard, io.Discard, open, executable)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHelpWithoutExecutable(t *testing.T) {
+	var out bytes.Buffer
+	executable := func() (string, error) { return "", errors.New("executable unavailable") }
+	if err := run(t.Context(), []string{"help"}, &out, io.Discard, nil, executable); err != nil || !strings.Contains(out.String(), "Available Commands:") {
+		t.Fatalf("help failed: %v; output: %s", err, &out)
 	}
 }

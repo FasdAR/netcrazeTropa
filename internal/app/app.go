@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -11,17 +12,12 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
-type State interface {
-	Load() (settings.Selection, error)
-	Save(settings.Selection) error
-}
-
 type App struct {
-	State    State
-	Open     OpenRouter
-	Progress io.Writer
-	Catalog  Catalog
-	Backups  backup.Store
+	Executable func() (string, error)
+	Open       OpenRouter
+	Progress   io.Writer
+	Catalog    Catalog
+	Backups    backup.Store
 }
 
 func (a *App) progress(format string, args ...any) {
@@ -30,35 +26,24 @@ func (a *App) progress(format string, args ...any) {
 	}
 }
 
-func (a *App) Init(ctx context.Context, path, routerName string) (RouterInfo, error) {
-	path, err := filepath.Abs(path)
+func (a *App) configPath() (string, error) {
+	executable := a.Executable
+	if executable == nil {
+		executable = os.Executable
+	}
+	path, err := executable()
 	if err != nil {
-		return RouterInfo{}, err
+		return "", fmt.Errorf("locate executable for router config: %w", err)
 	}
-	cfg, err := settings.LoadRouter(path, routerName)
-	if err != nil {
-		return RouterInfo{}, err
-	}
-	r, err := a.connect(cfg)
-	if err != nil {
-		return RouterInfo{}, err
-	}
-	info, err := a.readInfo(ctx, cfg, r)
-	if err != nil {
-		return RouterInfo{}, err
-	}
-	if err := a.State.Save(settings.Selection{ConfigPath: path, RouterName: routerName}); err != nil {
-		return RouterInfo{}, fmt.Errorf("save active router: %w", err)
-	}
-	return info, nil
+	return filepath.Join(filepath.Dir(path), "config.yaml"), nil
 }
 
-func (a *App) active() (settings.Router, error) {
-	selection, err := a.State.Load()
+func (a *App) loadRouter(routerName string) (settings.Router, error) {
+	path, err := a.configPath()
 	if err != nil {
 		return settings.Router{}, err
 	}
-	return settings.LoadRouter(selection.ConfigPath, selection.RouterName)
+	return settings.LoadRouter(path, routerName)
 }
 
 func (a *App) connect(cfg settings.Router) (Router, error) {
@@ -81,8 +66,8 @@ func (a *App) readInfo(ctx context.Context, cfg settings.Router, r Router) (Rout
 	return info, nil
 }
 
-func (a *App) Info(ctx context.Context) (RouterInfo, error) {
-	cfg, err := a.active()
+func (a *App) Info(ctx context.Context, routerName string) (RouterInfo, error) {
+	cfg, err := a.loadRouter(routerName)
 	if err != nil {
 		return RouterInfo{}, err
 	}

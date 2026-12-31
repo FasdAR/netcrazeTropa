@@ -8,9 +8,13 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
-// UpdateAWG targets an explicitly selected interface without changing the active selection.
-func (a *App) UpdateAWG(ctx context.Context, configPath, routerName, confPath, interfaceID string, dryRun bool) (string, error) {
-	cfg, err := settings.LoadAWGRouter(configPath, routerName, interfaceID)
+// UpdateAWG targets an explicitly selected WireGuard interface.
+func (a *App) UpdateAWG(ctx context.Context, routerName, confPath, interfaceID string, dryRun bool) (string, error) {
+	path, err := a.configPath()
+	if err != nil {
+		return "", err
+	}
+	cfg, err := settings.LoadAWGRouter(path, routerName, interfaceID)
 	if err != nil {
 		return "", err
 	}
