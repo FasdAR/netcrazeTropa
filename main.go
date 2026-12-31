@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -19,6 +20,25 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
+
+// Build metadata can be set via -ldflags.
+var version = "dev"
+var commit string
+
+func versionLabel(version, commit string, info *debug.BuildInfo) string {
+	if commit == "" && info != nil {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" && setting.Value != "" {
+				commit = setting.Value
+				break
+			}
+		}
+	}
+	if commit == "" {
+		return version
+	}
+	return version + " " + commit
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -37,13 +57,14 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, open app.Ope
 		Backups:    backup.Store{Executable: executable, Now: time.Now},
 		Open:       open, Progress: errOut, Catalog: userCatalog{executable: executable},
 	}
+	buildInfo, _ := debug.ReadBuildInfo()
 	cmd := cli.NewRoot(a, out, errOut, func(out io.Writer, force bool) error {
 		path, err := executable()
 		if err != nil {
 			return fmt.Errorf("locate executable for examples: %w", err)
 		}
 		return copyExample(path, out, force)
-	})
+	}, versionLabel(version, commit, buildInfo))
 	cmd.SetArgs(args)
 	err := cmd.ExecuteContext(ctx)
 	if detail, _ := cmd.PersistentFlags().GetBool(cli.DetailErrorFlag); err != nil && detail {

@@ -39,7 +39,7 @@ func TestRouterFlagRequired(t *testing.T) {
 						return nil, nil
 					},
 				}
-				cmd := NewRoot(a, io.Discard, io.Discard, nil)
+				cmd := NewRoot(a, io.Discard, io.Discard, nil, "dev")
 				cmd.SetArgs(append(args, tc.extra...))
 				if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("extra args %q: got %v, want %q", tc.extra, err, tc.want)
@@ -57,7 +57,7 @@ func TestLegacyRouterArgumentsRemoved(t *testing.T) {
 		{[]string{"init"}, `unknown command "init"`},
 		{[]string{"updateAWG", "--config", "config.yaml"}, "unknown flag: --config"},
 	} {
-		cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil)
+		cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil, "dev")
 		cmd.SetArgs(tc.args)
 		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("args %q: got %v, want %q", tc.args, err, tc.want)
@@ -84,7 +84,7 @@ func TestCopyExampleCommand(t *testing.T) {
 				}
 				_, err := io.WriteString(out, "Copied config.yaml\n")
 				return err
-			})
+			}, "dev")
 			cmd.SetArgs(tc.args)
 			err := cmd.ExecuteContext(t.Context())
 			if tc.wantErr {
@@ -161,7 +161,7 @@ func TestBackupCommand(t *testing.T) {
 				return r, nil
 			}}
 			a.Backups.Executable = a.Executable
-			cmd := NewRoot(a, &out, &out, nil)
+			cmd := NewRoot(a, &out, &out, nil, "dev")
 			cmd.SetArgs(append([]string{"backup", "--router", "home"}, tc.args...))
 			err := cmd.Execute()
 			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
@@ -204,7 +204,7 @@ func TestDeleteFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
 			a := &app.App{Executable: executable, Open: func(settings.Router) (app.Router, error) { opens++; return deleteRouter{}, nil }}
-			root := NewRoot(a, io.Discard, io.Discard, nil)
+			root := NewRoot(a, io.Discard, io.Discard, nil, "dev")
 			root.SetArgs(append([]string{"deleteInterfaceData", "--router", "home"}, tc.args...))
 			if err := root.Execute(); (err == nil) != tc.valid || (opens == 1) != tc.valid {
 				t.Fatalf("valid=%v opens=%d err=%v", tc.valid, opens, err)

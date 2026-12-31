@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -136,6 +137,96 @@ func TestRouterSelectionErrors(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestConfigRouters(t *testing.T) {
+	const routers = `routers:
+  - name: z-home
+    url: https://router.example.com
+    token: example-token
+  - name: a-office
+    url: http://192.0.2.1
+    login: example-login
+    password: example-secret
+`
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		name, config, wantOut, wantErr string
+		args                           []string
+	}{
+		{name: "in config order", config: routers, wantOut: "z-home - https://router.example.com - token\na-office - http://192.0.2.1 - account\n"},
+		{name: "empty list", config: "routers: []\n"},
+		{name: "invalid URL", config: strings.Replace(routers, "http://192.0.2.1", "http://login:example-secret@192.0.2.1", 1), wantErr: "without embedded credentials"},
+		{name: "missing config", wantErr: "config.yaml"},
+		{name: "unexpected argument", config: routers, args: []string{"extra"}, wantErr: "unknown command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.config != "" {
+				if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(tc.config), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func(settings.Router) (app.Router, error) {
+				t.Fatal("config routers opened a router")
+				return nil, nil
+			}
+			executable := func() (string, error) { return filepath.Join(dir, "tropa"), nil }
+			var out bytes.Buffer
+			err := run(t.Context(), append([]string{"config", "routers"}, tc.args...), &out, io.Discard, open, executable)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), "example-secret") {
+				t.Fatalf("got error %v, want %q without credentials", err, tc.wantErr)
+			}
+			if got := out.String(); got != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", got, tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestVersionLabel(t *testing.T) {
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	const linkedCommit = "fedcba9876543210fedcba9876543210fedcba98"
+	info := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: revision}}}
+	for _, tc := range []struct {
+		name, version, commit string
+		info                  *debug.BuildInfo
+		want                  string
+	}{
+		{name: "no metadata", version: "dev", want: "dev"},
+		{name: "Go revision", version: "dev", info: info, want: "dev " + revision},
+		{name: "tagged dev build", version: "dev-v1.2.3", commit: linkedCommit, info: info, want: "dev-v1.2.3 " + linkedCommit},
+		{name: "release", version: "v1.2.3", commit: linkedCommit, info: info, want: "v1.2.3 " + linkedCommit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := versionLabel(tc.version, tc.commit, tc.info); got != tc.want {
+				t.Fatalf("versionLabel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	open := func(settings.Router) (app.Router, error) {
+		t.Fatal("version opened a router")
+		return nil, nil
+	}
+	executable := func() (string, error) {
+		t.Fatal("version looked up the executable path")
+		return "", nil
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"version"}, &out, io.Discard, open, executable); err != nil || out.String() != "dev\n" {
+		t.Fatalf("version: stdout = %q, err = %v; want dev", out.String(), err)
+	}
+	out.Reset()
+	if err := run(t.Context(), []string{"version", "extra"}, &out, io.Discard, open, executable); err == nil || out.Len() != 0 {
+		t.Fatalf("version extra: stdout = %q, err = %v; want only an error", out.String(), err)
 	}
 }
 

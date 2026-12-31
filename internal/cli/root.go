@@ -11,7 +11,7 @@ import (
 
 const DetailErrorFlag = "detailError"
 
-func NewRoot(a *app.App, out, errOut io.Writer, copyExample func(io.Writer, bool) error) *cobra.Command {
+func NewRoot(a *app.App, out, errOut io.Writer, copyExample func(io.Writer, bool) error, version string) *cobra.Command {
 	root := &cobra.Command{Use: "tropa", Short: "Manage VPN service routing on Netcraze/Keenetic", SilenceUsage: true, SilenceErrors: true, CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true}}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -35,9 +35,43 @@ func NewRoot(a *app.App, out, errOut io.Writer, copyExample func(io.Writer, bool
 	requireRouter(serviceCmd, &serviceRouter)
 	root.AddCommand(infoCmd, backupCmd, serviceCmd,
 		&cobra.Command{Use: "updateRepo", Short: "Refresh the local service catalog", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.UpdateRepo(cmd.Context()) }},
-		newCopyExample(copyExample), newDelete(a), newUpdateAWG(a),
+		newConfig(a), newVersion(version), newCopyExample(copyExample), newDelete(a), newUpdateAWG(a),
 	)
 	return root
+}
+
+func newVersion(version string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the app version",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), version)
+			return err
+		},
+	}
+}
+
+func newConfig(a *app.App) *cobra.Command {
+	config := &cobra.Command{Use: "config", Short: "Inspect the local configuration"}
+	config.AddCommand(&cobra.Command{
+		Use:   "routers",
+		Short: "List configured routers and their authentication types",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			routers, err := a.RouterSummaries()
+			if err != nil {
+				return err
+			}
+			for _, r := range routers {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s - %s - %s\n", r.Name, r.URL, r.Auth); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
+	return config
 }
 
 func newCopyExample(copyExample func(io.Writer, bool) error) *cobra.Command {

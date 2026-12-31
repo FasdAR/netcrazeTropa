@@ -73,43 +73,65 @@ func LoadAWGRouter(path, name, interfaceID string) (Router, error) {
 	return loadRouter(path, name, interfaceID)
 }
 
-func loadRouter(path, name, interfaceID string) (Router, error) {
+// RouterSummary contains the non-credential fields shown by config routers.
+type RouterSummary struct {
+	Name, URL, Auth string
+}
+
+// LoadRouterSummaries validates router endpoints without requiring VPN settings.
+func LoadRouterSummaries(path string) ([]RouterSummary, error) {
+	routers, err := readRouters(path)
+	if err != nil {
+		return nil, err
+	}
+	summaries := make([]RouterSummary, 0, len(routers))
+	for _, r := range routers {
+		auth, err := routerAuth(r)
+		if err != nil {
+			return nil, fmt.Errorf("router %q: %w", r.Name, err)
+		}
+		summaries = append(summaries, RouterSummary{Name: r.Name, URL: r.URL, Auth: auth})
+	}
+	return summaries, nil
+}
+
+func readRouters(path string) ([]routerYAML, error) {
 	var cfg struct {
 		Routers []routerYAML `yaml:"routers"`
 	}
 	if err := readYAML(path, &cfg); err != nil {
-		return Router{}, err
+		return nil, err
 	}
 	seen := make(map[string]bool, len(cfg.Routers))
-	var selected routerYAML
 	for _, r := range cfg.Routers {
 		if !identifier.MatchString(r.Name) {
-			return Router{}, errors.New("invalid router name in config")
+			return nil, errors.New("invalid router name in config")
 		}
 		if seen[r.Name] {
-			return Router{}, fmt.Errorf("duplicate router %q", r.Name)
+			return nil, fmt.Errorf("duplicate router %q", r.Name)
 		}
 		seen[r.Name] = true
+	}
+	return cfg.Routers, nil
+}
+
+func loadRouter(path, name, interfaceID string) (Router, error) {
+	routers, err := readRouters(path)
+	if err != nil {
+		return Router{}, err
+	}
+	var selected routerYAML
+	for _, r := range routers {
 		if r.Name == name {
 			selected = r
+			break
 		}
 	}
 	if selected.Name == "" {
 		return Router{}, fmt.Errorf("router %q not found in config", name)
 	}
-	u, err := url.Parse(selected.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return Router{}, errors.New("router URL must be an HTTP(S) URL without embedded credentials, query, or fragment")
-	}
-	if selected.Token != "" {
-		if selected.Login != "" || selected.Password != "" {
-			return Router{}, errors.New("router token cannot be combined with login or password")
-		}
-		if strings.TrimSpace(selected.Token) == "" || u.Scheme != "https" {
-			return Router{}, errors.New("router token must be non-blank and requires HTTPS")
-		}
-	} else if strings.TrimSpace(selected.Login) == "" || selected.Password == "" {
-		return Router{}, errors.New("router requires a token or both login and password")
+	if _, err := routerAuth(selected); err != nil {
+		return Router{}, err
 	}
 	router := Router{Name: selected.Name, URL: selected.URL, Login: selected.Login, Password: selected.Password, Token: selected.Token, InterfaceID: interfaceID}
 	if interfaceID != "" {
@@ -124,6 +146,26 @@ func loadRouter(path, name, interfaceID string) (Router, error) {
 	}
 	router.InterfaceID, router.ServicesPaths = selected.VPN.InterfaceID, services
 	return router, nil
+}
+
+func routerAuth(r routerYAML) (string, error) {
+	u, err := url.Parse(r.URL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("router URL must be an HTTP(S) URL without embedded credentials, query, or fragment")
+	}
+	if r.Token != "" {
+		if r.Login != "" || r.Password != "" {
+			return "", errors.New("router token cannot be combined with login or password")
+		}
+		if strings.TrimSpace(r.Token) == "" || u.Scheme != "https" {
+			return "", errors.New("router token must be non-blank and requires HTTPS")
+		}
+		return "token", nil
+	}
+	if strings.TrimSpace(r.Login) == "" || r.Password == "" {
+		return "", errors.New("router requires a token or both login and password")
+	}
+	return "account", nil
 }
 
 func resolveServicesPaths(node *yaml.Node, configPath string) ([]string, error) {

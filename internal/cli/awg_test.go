@@ -25,14 +25,14 @@ func TestUpdateAWGFlags(t *testing.T) {
 					args = append(args, f, " ")
 				}
 			}
-			cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil)
+			cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil, "dev")
 			cmd.SetArgs(args)
 			if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(flag, "--")) {
 				t.Errorf("%v: expected flag error for %s, got %v", args, flag, err)
 			}
 		}
 	}
-	cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil)
+	cmd := NewRoot(&app.App{}, io.Discard, io.Discard, nil, "dev")
 	cmd.SetArgs([]string{"updateAWG", "--router", "b", "--conf-file", "c", "--interface-id", "d", "extra"})
 	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "extra") {
 		t.Fatalf("expected positional argument error, got %v", err)
@@ -67,7 +67,7 @@ func TestUpdateAWGPreviewOutput(t *testing.T) {
 			var out bytes.Buffer
 			opens := 0
 			a := &app.App{Executable: executable, Open: func(settings.Router) (app.Router, error) { opens++; return previewRouter{diff: tc.diff}, nil }}
-			cmd := NewRoot(a, &out, io.Discard, nil)
+			cmd := NewRoot(a, &out, io.Discard, nil, "dev")
 			cmd.SetArgs([]string{"updateAWG", "--router", tc.router, "--conf-file", "vpn.conf", "--interface-id", "Wireguard7", "--dry-run"})
 			err := cmd.ExecuteContext(t.Context())
 			if tc.opens == 0 {

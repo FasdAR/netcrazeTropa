@@ -72,15 +72,17 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
+          commit=$(git rev-parse --verify HEAD)
+          ldflags="-X main.version=$TAG -X main.commit=$commit"
           mkdir -p dist
           for os in linux darwin windows; do
             for arch in amd64 arm64; do
               name="tropa-${TAG}-${os}-${arch}"
               if [[ "$os" == windows ]]; then
-                GOOS=$os GOARCH=$arch go build -trimpath -o "$work/tropa.exe" .
+                GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldflags" -o "$work/tropa.exe" .
                 zip -j "dist/$name.zip" "$work/tropa.exe"
               else
-                GOOS=$os GOARCH=$arch go build -trimpath -o "$work/tropa" .
+                GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldflags" -o "$work/tropa" .
                 tar -czf "dist/$name.tar.gz" -C "$work" tropa
               fi
             done

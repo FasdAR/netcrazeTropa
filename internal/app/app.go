@@ -38,6 +38,15 @@ func (a *App) configPath() (string, error) {
 	return filepath.Join(filepath.Dir(path), "config.yaml"), nil
 }
 
+// RouterSummaries lists the configured router endpoints without connecting to them.
+func (a *App) RouterSummaries() ([]settings.RouterSummary, error) {
+	path, err := a.configPath()
+	if err != nil {
+		return nil, err
+	}
+	return settings.LoadRouterSummaries(path)
+}
+
 func (a *App) loadRouter(routerName string) (settings.Router, error) {
 	path, err := a.configPath()
 	if err != nil {
