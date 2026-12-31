@@ -23,17 +23,6 @@ type File struct {
 	size   int64
 }
 
-func privateDir(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return errors.New("backup must be a private directory (0700), not a symlink")
-	}
-	return nil
-}
-
 func (s Store) Save(name string, data []byte) (File, error) {
 	if len(data) == 0 || strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\:\r\n\x00") || name == "." || name == ".." {
 		return File{}, errors.New("invalid backup name or empty configuration")
@@ -51,15 +40,17 @@ func (s Store) Save(name string, data []byte) (File, error) {
 		now = time.Now
 	}
 	dir := filepath.Join(filepath.Dir(exe), "backup")
-	if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return File{}, err
+	if err = createPrivateDir(dir); err != nil && !errors.Is(err, os.ErrExist) {
+		return File{}, fmt.Errorf("create backup directory: %w", err)
 	}
-	if err = privateDir(dir); err != nil {
-		return File{}, err
+	release, err := holdPrivateDir(dir)
+	if err != nil {
+		return File{}, fmt.Errorf("check backup directory: %w", err)
 	}
+	defer func() { _ = release() }()
 	filename := fmt.Sprintf("%s_%s_backup.config", name, now().Format("2006-01-02_15-04-05"))
 	file := File{Path: filepath.Join(dir, filename), digest: sha256.Sum256(data), size: int64(len(data))}
-	f, err := os.OpenFile(file.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := createPrivateFile(file.Path)
 	if err != nil {
 		return File{}, err
 	}
@@ -77,22 +68,24 @@ func (s Store) Save(name string, data []byte) (File, error) {
 }
 
 func (f File) Load() ([]byte, error) {
-	if err := privateDir(filepath.Dir(f.Path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(f.Path)
+	release, err := holdPrivateDir(filepath.Dir(f.Path))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("check backup directory: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != f.size {
-		return nil, errors.New("unsafe or altered backup file")
-	}
-	in, err := os.Open(f.Path)
+	defer func() { _ = release() }()
+	in, err := openPrivateFile(f.Path)
 	if err != nil {
 		return nil, err
 	}
 	// Closing this read-only handle does not affect the checksum verification.
 	defer func() { _ = in.Close() }()
+	info, err := in.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != f.size {
+		return nil, errors.New("unsafe or altered backup file")
+	}
 	data, err := io.ReadAll(io.LimitReader(in, f.size+1))
 	if err != nil {
 		return nil, err
