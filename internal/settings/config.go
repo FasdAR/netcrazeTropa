@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
@@ -124,9 +125,24 @@ func loadRouter(path, name, interfaceID string) (Router, error) {
 	return router, nil
 }
 
+type Source string
+
+const (
+	SourceIPList Source = "iplist"
+	SourceV2Fly  Source = "v2fly"
+	SourceAll    Source = "all"
+	SourceDirect Source = "direct"
+)
+
+type DirectData struct {
+	Domains, CIDRs []string
+}
+
 type Service struct {
-	Name  string
-	Kinds []string
+	Name    string
+	Kinds   []string
+	Sources []Source
+	Direct  *DirectData
 }
 
 // LoadServices keeps the order of the YAML mapping for domain deduplication.
@@ -145,25 +161,128 @@ func LoadServices(path string) ([]Service, error) {
 	for i := 0; i < len(cfg.Services.Content); i += 2 {
 		key, value := cfg.Services.Content[i], cfg.Services.Content[i+1]
 		name := key.Value
-		var kinds []string
-		if key.ShortTag() != "!!str" || !identifier.MatchString(name) || value.Decode(&kinds) != nil || len(kinds) == 0 {
-			return nil, errors.New("each service requires a valid name and at least one type")
+		if key.ShortTag() != "!!str" || !identifier.MatchString(name) {
+			return nil, errors.New("invalid service name")
 		}
 		if names[name] {
 			return nil, fmt.Errorf("duplicate service %q", name)
 		}
 		names[name] = true
-		seen := map[string]bool{}
-		for _, kind := range kinds {
-			if kind != "domain" && kind != "cidr" {
-				return nil, fmt.Errorf("service %q: expected domain or cidr", name)
-			}
-			if seen[kind] {
-				return nil, fmt.Errorf("service %q: duplicate type %q", name, kind)
-			}
-			seen[kind] = true
+		service, err := loadService(name, value)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", name, err)
 		}
-		services = append(services, Service{Name: name, Kinds: kinds})
+		services = append(services, service)
 	}
 	return services, nil
+}
+
+func loadService(name string, node *yaml.Node) (Service, error) {
+	fields, err := mappingFields(node, "types", "sources", "direct")
+	if err != nil {
+		return Service{}, err
+	}
+	kinds, err := selectorList(fields["types"], "domain", "cidr")
+	if err != nil {
+		return Service{}, fmt.Errorf("types: %w", err)
+	}
+	service := Service{Name: name, Kinds: kinds, Sources: []Source{SourceAll}}
+	if node := fields["sources"]; node != nil {
+		values, err := selectorList(node, string(SourceIPList), string(SourceV2Fly), string(SourceAll), string(SourceDirect))
+		if err != nil {
+			return Service{}, fmt.Errorf("sources: %w", err)
+		}
+		service.Sources = make([]Source, 0, len(values))
+		for _, value := range values {
+			service.Sources = append(service.Sources, Source(value))
+		}
+	}
+	all := slices.Contains(service.Sources, SourceAll)
+	direct := slices.Contains(service.Sources, SourceDirect)
+	if node := fields["direct"]; node != nil {
+		if !all && !direct {
+			return Service{}, errors.New("direct block requires all or direct in sources")
+		}
+		data, err := loadDirect(node)
+		if err != nil {
+			return Service{}, fmt.Errorf("direct: %w", err)
+		}
+		service.Direct = &data
+	} else if direct && !all {
+		return Service{}, errors.New("direct source requires a direct block")
+	}
+	return service, nil
+}
+
+func loadDirect(node *yaml.Node) (DirectData, error) {
+	fields, err := mappingFields(node, "domain", "cidr")
+	if err != nil {
+		return DirectData{}, err
+	}
+	domains, err := stringList(fields["domain"])
+	if err != nil {
+		return DirectData{}, fmt.Errorf("domain: %w", err)
+	}
+	cidrs, err := stringList(fields["cidr"])
+	if err != nil {
+		return DirectData{}, fmt.Errorf("cidr: %w", err)
+	}
+	return DirectData{Domains: domains, CIDRs: cidrs}, nil
+}
+
+// YAML nodes bypass Decoder.KnownFields, so validate nested keys here.
+func mappingFields(node *yaml.Node, allowed ...string) (map[string]*yaml.Node, error) {
+	if node.Kind != yaml.MappingNode {
+		return nil, errors.New("expected a mapping")
+	}
+	fields := make(map[string]*yaml.Node, len(allowed))
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.ShortTag() != "!!str" || !slices.Contains(allowed, key.Value) {
+			return nil, fmt.Errorf("unknown field: expected one of %v", allowed)
+		}
+		if fields[key.Value] != nil {
+			return nil, fmt.Errorf("duplicate field %q", key.Value)
+		}
+		fields[key.Value] = node.Content[i+1]
+	}
+	return fields, nil
+}
+
+func stringList(node *yaml.Node) ([]string, error) {
+	if node == nil {
+		return nil, nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, errors.New("expected a list of strings")
+	}
+	values := make([]string, 0, len(node.Content))
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
+			return nil, errors.New("expected a list of strings")
+		}
+		values = append(values, item.Value)
+	}
+	return values, nil
+}
+
+func selectorList(node *yaml.Node, allowed ...string) ([]string, error) {
+	values, err := stringList(node)
+	if err != nil {
+		return nil, err
+	}
+	if len(values) == 0 {
+		return nil, errors.New("expected a non-empty list")
+	}
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !slices.Contains(allowed, value) {
+			return nil, fmt.Errorf("expected one of %v", allowed)
+		}
+		if seen[value] {
+			return nil, fmt.Errorf("duplicate value %q", value)
+		}
+		seen[value] = true
+	}
+	return values, nil
 }

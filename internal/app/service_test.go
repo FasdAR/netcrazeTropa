@@ -16,22 +16,28 @@ import (
 )
 
 type serviceCatalog struct {
-	records        map[Kind][]string
-	emptyService   string
-	domainLists    map[string][]string
-	cidrLists      map[string][]string
-	err            error
-	syncs, lookups int
-	queries        map[Kind][]string
+	records         map[Kind][]string
+	emptyService    string
+	domainLists     map[string][]string
+	cidrLists       map[string][]string
+	err             error
+	syncs, lookups  int
+	queries         map[Kind][]string
+	queriesBySource map[settings.Source]map[Kind][]string
 }
 
 func (c *serviceCatalog) Sync(context.Context) error { c.syncs++; return c.err }
-func (c *serviceCatalog) Lookup(services []string, kind Kind) ([]LookupResult, error) {
+func (c *serviceCatalog) Lookup(services []string, kind Kind, source settings.Source) ([]LookupResult, error) {
 	c.lookups++
 	if c.queries == nil {
 		c.queries = make(map[Kind][]string)
+		c.queriesBySource = make(map[settings.Source]map[Kind][]string)
 	}
 	c.queries[kind] = append(c.queries[kind], services...)
+	if c.queriesBySource[source] == nil {
+		c.queriesBySource[source] = make(map[Kind][]string)
+	}
+	c.queriesBySource[source][kind] = append(c.queriesBySource[source][kind], services...)
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -111,7 +117,7 @@ func serviceSetup(t *testing.T, kinds string) (*App, *serviceRouter, *serviceCat
 	a, path, _ := setup(t)
 	a.Backups.Executable = a.Executable
 	if kinds != "" {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "services.yaml"), []byte("services: {youtube: ["+kinds+"]}\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "services.yaml"), []byte("services: {youtube: {types: ["+kinds+"]}}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,7 +178,7 @@ func TestUpdateServiceOrderAndScope(t *testing.T) {
 func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain")
 	path := testServicesPath(t, a)
-	if err := os.WriteFile(path, []byte("services: {stitch: [domain], youtube: [domain]}\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("services: {stitch: {types: [domain]}, youtube: {types: [domain]}}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c.emptyService = "stitch"
@@ -192,7 +198,7 @@ func TestUpdateSkipsEmptyServiceAndUpdatesOthers(t *testing.T) {
 func TestUpdateKeepsCanonicalDomainsInFirstConfiguredGroup(t *testing.T) {
 	a, r, c, _ := serviceSetup(t, "domain")
 	path := testServicesPath(t, a)
-	if err := os.WriteFile(path, []byte("services: {x: [domain], grok: [domain], youtube: [domain]}\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("services: {x: {types: [domain]}, grok: {types: [domain]}, youtube: {types: [domain]}}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c.domainLists = map[string][]string{
@@ -241,7 +247,7 @@ func TestUpdateSkipsCoveredRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r, c, _ := serviceSetup(t, "")
 			path := testServicesPath(t, a)
-			if err := os.WriteFile(path, []byte("services: {a: [cidr], b: [cidr]}\n"), 0600); err != nil {
+			if err := os.WriteFile(path, []byte("services: {a: {types: [cidr]}, b: {types: [cidr]}}\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			c.cidrLists = map[string][]string{"a": {"192.168.3.0/26", "192.168.5.0/25"}, "b": tc.second}
@@ -250,6 +256,126 @@ func TestUpdateSkipsCoveredRoutes(t *testing.T) {
 			}
 			if r.verified == nil || !slices.Equal(r.verified.Routes, tc.want) {
 				t.Fatalf("verified %v, want routes %v", r.verified, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareServiceSources(t *testing.T) {
+	a, _, c, _ := serviceSetup(t, "")
+	path := testServicesPath(t, a)
+	data := `services:
+  first:
+    types: [domain]
+    sources: [v2fly, direct]
+    direct: {domain: [api.example.org]}
+  mixed:
+    types: [domain, cidr]
+    direct:
+      domain: [example.org, cdn.example.net]
+      cidr: [192.0.2.7/24, 198.51.100.0/24]
+  fallback:
+    types: [domain, cidr]
+    direct: {domain: [example.test], cidr: [198.18.0.0/15]}
+  manual:
+    types: [domain, cidr]
+    sources: [direct]
+    direct:
+      domain: [www.example.com.]
+      cidr: [203.0.113.7/32]
+  both:
+    types: [domain, cidr]
+    sources: [iplist, v2fly]
+  iplist:
+    types: [domain]
+    sources: [iplist]
+  redundant:
+    types: [domain]
+    sources: [all, direct]
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.domainLists = map[string][]string{
+		"mixed": {"example.org", "example.net"}, "both": {"example.edu"},
+	}
+	c.cidrLists = map[string][]string{
+		"mixed": {"192.0.2.0/24", "192.0.2.7/32", "198.51.100.0/26"}, "both": {"203.0.113.0/24"},
+	}
+	got, err := a.prepare(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGroups := []DomainGroup{
+		{Name: "tropa_first_1", Domains: []string{"example.org"}},
+		{Name: "tropa_mixed_1", Domains: []string{"example.net"}},
+		{Name: "tropa_fallback_1", Domains: []string{"example.test"}},
+		{Name: "tropa_manual_1", Domains: []string{"example.com"}},
+		{Name: "tropa_both_1", Domains: []string{"example.edu"}},
+	}
+	if !slices.EqualFunc(got.groups, wantGroups, func(a, b DomainGroup) bool {
+		return a.Name == b.Name && slices.Equal(a.Domains, b.Domains)
+	}) {
+		t.Fatalf("got groups %v, want %v", got.groups, wantGroups)
+	}
+	wantRoutes := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("203.0.113.0/24")}
+	if !slices.Equal(got.routes, wantRoutes) {
+		t.Fatalf("got routes %v, want %v", got.routes, wantRoutes)
+	}
+	if !slices.Equal(c.queriesBySource[settings.SourceV2Fly][Domain], []string{"first"}) ||
+		!slices.Equal(c.queriesBySource[settings.SourceIPList][Domain], []string{"iplist"}) ||
+		!slices.Equal(c.queriesBySource[settings.SourceAll][Domain], []string{"mixed", "fallback", "both", "redundant"}) ||
+		!slices.Equal(c.queries[CIDR], []string{"mixed", "fallback", "both"}) || c.lookups != 4 {
+		t.Fatalf("unexpected queries: %v", c.queriesBySource)
+	}
+}
+
+func TestPrepareDeduplicatesInternationalizedDomainsAcrossSources(t *testing.T) {
+	a, _, c, _ := serviceSetup(t, "")
+	c.domainLists = map[string][]string{"example": {"api.bücher.example"}}
+	path := testServicesPath(t, a)
+	data := `services: {example: {types: [domain], direct: {domain: [xn--bcher-kva.example]}}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := a.prepare(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.groups) != 1 || !slices.Equal(plan.groups[0].Domains, []string{"xn--bcher-kva.example"}) {
+		t.Fatalf("expected one canonical domain, got %v", plan.groups)
+	}
+}
+
+func TestPrepareDirectIgnoresUnselectedTypes(t *testing.T) {
+	a, _, c, opens := serviceSetup(t, "")
+	c.err = errors.New("catalog unavailable")
+	data := `services: {manual: {types: [domain], sources: [direct], direct: {cidr: [not-a-cidr]}}}`
+	if err := os.WriteFile(testServicesPath(t, a), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateService(t.Context(), "home"); err != nil || *opens != 0 || c.lookups != 0 {
+		t.Fatalf("got router opens %d, lookups %d, error %v; want an empty plan", *opens, c.lookups, err)
+	}
+}
+
+func TestUpdateServiceSourceErrorsBeforeRouter(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+		lookupErr          error
+	}{
+		{name: "domain", config: `{types: [domain], sources: [direct], direct: {domain: ['https://example.org']}}`, want: "invalid direct domain"},
+		{name: "CIDR", config: `{types: [cidr], sources: [direct], direct: {cidr: ['2001:db8::/32']}}`, want: "invalid IPv4 CIDR"},
+		{name: "catalog", config: `{types: [domain], direct: {domain: [example.org]}}`, want: "missing snapshot", lookupErr: errors.New("missing snapshot")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, c, opens := serviceSetup(t, "")
+			c.err = tc.lookupErr
+			if err := os.WriteFile(testServicesPath(t, a), []byte("services: {example: "+tc.config+"}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.UpdateService(t.Context(), "home"); err == nil || !strings.Contains(err.Error(), tc.want) || *opens != 0 {
+				t.Fatalf("got router opens %d, error %v; want %q without router access", *opens, err, tc.want)
 			}
 		})
 	}

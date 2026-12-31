@@ -7,6 +7,7 @@ import (
 
 	"github.com/FasdAR/cedra"
 	"github.com/FasdAR/netcrazeTropa/internal/app"
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
 type snapshots struct{ dir string }
@@ -27,7 +28,7 @@ func (s snapshots) Sync(ctx context.Context) error {
 	return client.Sync(ctx)
 }
 
-func (s snapshots) Lookup(services []string, kind app.Kind) ([]app.LookupResult, error) {
+func (s snapshots) Lookup(services []string, kind app.Kind, source settings.Source) ([]app.LookupResult, error) {
 	var dataKind cedra.DataKind
 	switch kind {
 	case app.Domain:
@@ -37,11 +38,22 @@ func (s snapshots) Lookup(services []string, kind app.Kind) ([]app.LookupResult,
 	default:
 		return nil, fmt.Errorf("unsupported catalog type %q", kind)
 	}
+	var catalogSource cedra.Source
+	switch source {
+	case settings.SourceIPList:
+		catalogSource = cedra.SourceIPList
+	case settings.SourceV2Fly:
+		catalogSource = cedra.SourceV2Fly
+	case settings.SourceAll:
+		catalogSource = cedra.SourceAll
+	default:
+		return nil, fmt.Errorf("unsupported catalog source %q", source)
+	}
 	client, err := cedra.Open(cedra.Options{Dir: s.dir})
 	if err != nil {
 		return nil, err
 	}
-	results, err := client.Lookup(services, dataKind, cedra.SourceAll)
+	results, err := client.Lookup(services, dataKind, catalogSource)
 	if err != nil {
 		return nil, err
 	}

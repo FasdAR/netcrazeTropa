@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -71,11 +72,62 @@ func TestRouterToken(t *testing.T) {
 	}
 }
 
+func TestLoadServicesSourceSchema(t *testing.T) {
+	data := `services:
+  youtube: {types: [domain, cidr]}
+  local:
+    types: [domain]
+    sources: [iplist, direct]
+    direct: {domain: [example.org], cidr: [192.0.2.0/24]}
+  empty: {types: [cidr], sources: [direct], direct: {}}
+`
+	got, err := LoadServices(configFile(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Service{
+		{Name: "youtube", Kinds: []string{"domain", "cidr"}, Sources: []Source{SourceAll}},
+		{Name: "local", Kinds: []string{"domain"}, Sources: []Source{SourceIPList, SourceDirect}, Direct: &DirectData{Domains: []string{"example.org"}, CIDRs: []string{"192.0.2.0/24"}}},
+		{Name: "empty", Kinds: []string{"cidr"}, Sources: []Source{SourceDirect}, Direct: &DirectData{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
+
+func TestLoadServicesRejectsInvalidSchema(t *testing.T) {
+	for name, data := range map[string]string{
+		"legacy":              `youtube: [domain, cidr]`,
+		"missing types":       `x: {sources: [all]}`,
+		"duplicate type":      `x: {types: [domain, domain]}`,
+		"unknown type":        `x: {types: [other]}`,
+		"null source list":    `x: {types: [domain], sources: null}`,
+		"empty source list":   `x: {types: [domain], sources: []}`,
+		"duplicate source":    `x: {types: [domain], sources: [iplist, iplist]}`,
+		"unknown source":      `x: {types: [domain], sources: [other]}`,
+		"duplicate service":   `x: {types: [domain]}, x: {types: [cidr]}`,
+		"unknown field":       `x: {types: [domain], domain: [example.org]}`,
+		"duplicate field":     `x: {types: [domain], types: [cidr]}`,
+		"unknown direct":      `x: {types: [domain], direct: {domains: [example.org]}}`,
+		"duplicate direct":    `x: {types: [domain], direct: {domain: [], domain: []}}`,
+		"non-string value":    `x: {types: [domain], direct: {domain: [42]}}`,
+		"null direct block":   `x: {types: [domain], direct: null}`,
+		"missing direct":      `x: {types: [domain], sources: [direct]}`,
+		"direct not selected": `x: {types: [domain], sources: [iplist, v2fly], direct: {}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadServices(configFile(t, "services: {"+data+"}\n")); err == nil {
+				t.Fatal("invalid service configuration accepted")
+			}
+		})
+	}
+}
+
 func TestRejectInvalidSettings(t *testing.T) {
 	if _, err := LoadRouter(configFile(t, sample+"  - name: home\n"), "home"); err == nil {
 		t.Fatal("duplicate router accepted")
 	}
-	if _, err := LoadServices(configFile(t, "services: {youtube: [ip]}\n")); err == nil {
+	if _, err := LoadServices(configFile(t, "services: {youtube: {types: [ip]}}\n")); err == nil {
 		t.Fatal("unknown type accepted")
 	}
 	if _, err := LoadServices(configFile(t, "secrets: hidden\n")); err == nil {

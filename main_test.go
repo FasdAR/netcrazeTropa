@@ -41,8 +41,8 @@ func TestCatalogReadsCedraDirectoryBesideExecutable(t *testing.T) {
 		}
 	}
 	c := userCatalog{executable: func() (string, error) { return filepath.Join(bin, "tropa"), nil }}
-	got, err := c.Lookup([]string{"example"}, app.Domain)
-	if err != nil || len(got) != 1 || got[0].Service != "example" || !slices.Equal(got[0].Values, []string{"example.net", "example.org"}) {
+	got, err := c.Lookup([]string{"example"}, app.Domain, settings.SourceIPList)
+	if err != nil || len(got) != 1 || got[0].Service != "example" || !slices.Equal(got[0].Values, []string{"example.org"}) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }

@@ -1,4 +1,29 @@
 services:
-  discord: [domain, cidr]
-  youtube: [domain, cidr]
-  spotify: [domain]
+  discord:
+    types: [domain, cidr]
+  youtube:
+    types: [domain, cidr]
+  spotify:
+    types: [domain]
+
+  # Only the selected Cedra snapshot:
+  # from_iplist:
+  #   sources: [iplist]
+  #   types: [domain, cidr]
+  # from_v2fly:
+  #   sources: [v2fly]
+  #   types: [domain]
+
+  # All sources (the default), including the entries in direct:
+  # example:
+  #   types: [domain, cidr]
+  #   direct:
+  #     domain: [example.org]
+  #     cidr: [192.0.2.0/24]
+
+  # Manual entries only, with no Cedra lookup:
+  # manual:
+  #   sources: [direct]
+  #   types: [cidr]
+  #   direct:
+  #     cidr: [198.51.100.0/24]

@@ -17,6 +17,7 @@ import (
 	"github.com/FasdAR/netcrazeTropa/internal/cli"
 	"github.com/FasdAR/netcrazeTropa/internal/diagnostic"
 	"github.com/FasdAR/netcrazeTropa/internal/keenetic"
+	"github.com/FasdAR/netcrazeTropa/internal/settings"
 )
 
 func main() {
@@ -71,10 +72,10 @@ func (u userCatalog) Sync(ctx context.Context) error {
 	}
 	return c.Sync(ctx)
 }
-func (u userCatalog) Lookup(services []string, kind app.Kind) ([]app.LookupResult, error) {
+func (u userCatalog) Lookup(services []string, kind app.Kind, source settings.Source) ([]app.LookupResult, error) {
 	c, err := u.open()
 	if err != nil {
 		return nil, err
 	}
-	return c.Lookup(services, kind)
+	return c.Lookup(services, kind, source)
 }

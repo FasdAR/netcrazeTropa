@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/FasdAR/netcrazeTropa/internal/settings"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -24,7 +25,7 @@ const (
 type Catalog interface {
 	Sync(context.Context) error
 	// Lookup returns one result per service, in input order.
-	Lookup(services []string, kind Kind) ([]LookupResult, error)
+	Lookup(services []string, kind Kind, source settings.Source) ([]LookupResult, error)
 }
 
 type LookupResult struct {
@@ -50,56 +51,49 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 	if err != nil {
 		return servicePlan{}, err
 	}
-	queries := make(map[Kind][]string, 2)
-	for _, service := range services {
-		for _, kind := range service.Kinds {
-			queries[Kind(kind)] = append(queries[Kind(kind)], service.Name)
-		}
-	}
 	var plan servicePlan
 	seenRoutes := map[netip.Prefix]bool{}
 	seenDomains := map[string]bool{}
 	for _, kind := range []Kind{Domain, CIDR} {
-		names := queries[kind]
-		if len(names) == 0 {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
+		results, err := a.lookupServiceValues(ctx, services, kind)
+		if err != nil {
 			return servicePlan{}, err
 		}
-		results, err := a.Catalog.Lookup(names, kind)
-		if err != nil {
-			return servicePlan{}, fmt.Errorf("lookup %s for %v: %w", kind, names, err)
-		}
-		for _, result := range results {
+		// Preserve YAML order even when services were looked up in different source batches.
+		for _, service := range services {
+			if !slices.Contains(service.Kinds, string(kind)) {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return servicePlan{}, err
 			}
-			if len(result.Values) == 0 {
-				a.progress("Warning: service %s (%s): no data, skipped", result.Service, kind)
+			catalogValues := results[service.Name]
+			values := catalogValues
+			if service.Direct != nil {
+				manual := service.Direct.Domains
+				if kind == CIDR {
+					manual = service.Direct.CIDRs
+				}
+				if len(manual) != 0 {
+					values = slices.Concat(values, manual)
+				}
+			}
+			if len(values) == 0 {
+				a.progress("Warning: service %s (%s): no data, skipped", service.Name, kind)
 				continue
 			}
 			switch kind {
 			case Domain:
-				domains := make([]string, 0, len(result.Values))
-				for _, value := range result.Values {
-					domain, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(value))
-					if err != nil || seenDomains[domain] {
-						continue
-					}
-					seenDomains[domain] = true
-					domains = append(domains, domain)
+				groups, err := serviceDomainGroups(service.Name, values, len(catalogValues), seenDomains)
+				if err != nil {
+					return servicePlan{}, err
 				}
-				n := 1
-				for chunk := range slices.Chunk(domains, domainsPerGroup) {
-					plan.groups = append(plan.groups, DomainGroup{Name: fmt.Sprintf("tropa_%s_%d", result.Service, n), Domains: chunk})
-					n++
-				}
+				plan.groups = append(plan.groups, groups...)
 			case CIDR:
-				for _, value := range result.Values {
+				for _, value := range values {
 					prefix, err := netip.ParsePrefix(strings.TrimSpace(value))
 					if err != nil || !prefix.Addr().Is4() {
-						return servicePlan{}, fmt.Errorf("service %s: invalid IPv4 CIDR %q", result.Service, value)
+						return servicePlan{}, fmt.Errorf("service %s: invalid IPv4 CIDR", service.Name)
 					}
 					prefix = prefix.Masked()
 					if !seenRoutes[prefix] {
@@ -120,6 +114,83 @@ func (a *App) prepare(ctx context.Context, path string) (servicePlan, error) {
 		return false
 	})
 	return plan, nil
+}
+
+func (a *App) lookupServiceValues(ctx context.Context, services []settings.Service, kind Kind) (map[string][]string, error) {
+	queries := make(map[settings.Source][]string, 3)
+	for _, service := range services {
+		if !slices.Contains(service.Kinds, string(kind)) {
+			continue
+		}
+		iplist := slices.Contains(service.Sources, settings.SourceIPList)
+		v2fly := slices.Contains(service.Sources, settings.SourceV2Fly)
+		var source settings.Source
+		switch {
+		case slices.Contains(service.Sources, settings.SourceAll) || iplist && v2fly:
+			source = settings.SourceAll
+		case iplist:
+			source = settings.SourceIPList
+		case v2fly:
+			source = settings.SourceV2Fly
+		default:
+			continue // Direct-only services never need the catalog.
+		}
+		queries[source] = append(queries[source], service.Name)
+	}
+	values := make(map[string][]string)
+	for _, source := range []settings.Source{settings.SourceAll, settings.SourceIPList, settings.SourceV2Fly} {
+		names := queries[source]
+		if len(names) == 0 {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		results, err := a.Catalog.Lookup(names, kind, source)
+		if err != nil {
+			return nil, fmt.Errorf("lookup %s from %s for %v: %w", kind, source, names, err)
+		}
+		for _, result := range results {
+			values[result.Service] = result.Values
+		}
+	}
+	return values, nil
+}
+
+var serviceDomainProfile = idna.New(idna.MapForLookup(), idna.VerifyDNSLength(true))
+
+func serviceDomainGroups(name string, values []string, catalogCount int, seen map[string]bool) ([]DomainGroup, error) {
+	domains := make([]string, 0, len(values))
+	for i, value := range values {
+		direct := i >= catalogCount
+		ascii, err := serviceDomainProfile.ToASCII(strings.TrimSpace(value))
+		if err == nil {
+			value = strings.TrimSuffix(ascii, ".")
+		} else if direct {
+			return nil, fmt.Errorf("service %s: invalid direct domain", name)
+		}
+		if direct {
+			if _, err := netip.ParseAddr(value); err == nil {
+				return nil, fmt.Errorf("service %s: invalid direct domain", name)
+			}
+		}
+		domain, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(value))
+		if err != nil {
+			if direct {
+				return nil, fmt.Errorf("service %s: invalid direct domain", name)
+			}
+			continue
+		}
+		if !seen[domain] {
+			seen[domain] = true
+			domains = append(domains, domain)
+		}
+	}
+	var groups []DomainGroup
+	for chunk := range slices.Chunk(domains, domainsPerGroup) {
+		groups = append(groups, DomainGroup{Name: fmt.Sprintf("tropa_%s_%d", name, len(groups)+1), Domains: chunk})
+	}
+	return groups, nil
 }
 
 func (a *App) verifiedRouter(ctx context.Context, cfg settings.Router) (Router, error) {
